@@ -1,4 +1,5 @@
 import { BIKE_OFF_DV, carBikeGroup, bikeOnCar } from './car-bikes.js';
+import { carDamage, isDamageableCar } from './car-state.js';
 import { carCargoGroup } from './car-cargo.js';
 import { carDecorGroup, TREE_OFF_DV } from './holidays.js';
 import { createBoatWake } from './boat-wake.js';
@@ -550,7 +551,8 @@ function createGoBluePlateTexture() {
 }
 
 class ThirdPersonControllerManager {
-  constructor(scene, colliders = []) {
+  constructor(scene, colliders = [], playerKey = '1') {
+    this.playerKey = playerKey;
     this.scene = scene;
     this.colliders = colliders;
     this._colliderCells = null; // built on first use, see nearColliders()
@@ -615,14 +617,22 @@ class ThirdPersonControllerManager {
     this._collisionEvent ??= { a: null, b: null, kind: '', x: 0, y: 0, z: 0, nx: 0, ny: 0, nz: 0, speed: 0 };
   }
 
+  addCollisionListener(listener) {
+    (this._collisionListeners ??= new Set()).add(listener);
+    return () => this._collisionListeners.delete(listener);
+  }
+
   // Reuse one synchronous event; consumers must copy retained fields. Normal points from b toward a.
   reportCollision(a, b, kind, x, y, z, nx, ny, nz, speed) {
-    if (!this._collisionListener || speed <= 0.5) return;
+    carDamage.hit({ a, b, speed });
+    if (speed <= 0.5) return;
+    this._collisionEvent ??= {};
     const event = this._collisionEvent;
     event.a = a; event.b = b; event.kind = kind;
     event.x = x; event.y = y; event.z = z;
     event.nx = nx; event.ny = ny; event.nz = nz; event.speed = speed;
-    this._collisionListener(event);
+    this._collisionListener?.(event);
+    for (const listener of this._collisionListeners || []) listener(event);
   }
 
   bindKeyboard() {
@@ -718,6 +728,7 @@ class ThirdPersonControllerManager {
 
   setMode(mode) {
     if (!this.entities[mode]) return;
+    if (mode === 'car' && carDamage.dead(this.entities.car)) return;
     const person = this.entities.person;
     if (person.onBus && mode !== 'person') this.getOffBus(this.traffic?.leaveBus());
     // On foot from inside something: out beside it
@@ -1871,6 +1882,48 @@ class ThirdPersonControllerManager {
     root.position.copy(position);
     root.rotation.y = heading;
     root.updateMatrixWorld(true);
+    const id = isDamageableCar(look.kind) ? look.carId || carDamage.allocate() : null;
+    this.carLook.carId = id;
+    carDamage.bind(car, id, look.kind, () => this.destroyCar());
+    carDamage.player(this.playerKey, car, this.savedCarLook());
+    if (!carDamage.dead(car)) root.visible = true;
+  }
+
+  savedCarLook() {
+    const c = this.entities.car;
+    return { ...this.carLook, carId: c.carId, x: c.position.x, z: c.position.z,
+      y: Math.max(0, c.position.y - this.getGroundHeight(c.position.x, c.position.z, 'car', -Infinity)), yaw: c.heading };
+  }
+
+  restoreCarHealth() {
+    if (!isDamageableCar(this.carLook.kind)) return;
+    const id = carDamage.playerId(this.playerKey) || this.carLook.carId || `starter:${this.playerKey}`;
+    const saved = carDamage.entry(id);
+    if (saved) this.restyleCar({ ...saved.look, carId: id });
+    else {
+      this.carLook.carId = id;
+      carDamage.bind(this.entities.car, id, this.carLook.kind, () => this.destroyCar());
+      carDamage.player(this.playerKey, this.entities.car, this.savedCarLook());
+    }
+    if (carDamage.dead(id)) this.destroyCar();
+  }
+
+  destroyCar() {
+    const c = this.entities.car;
+    if (!carDamage.dead(c)) return;
+    this.stopCar(c);
+    if (this.activeMode === 'car' || this.entities.person.riding === 'car') {
+      this.entities.person.riding = 'car';
+      this.setMode('person');
+      const p = this.entities.person;
+      p.position.y = this.getGroundHeight(p.position.x, p.position.z, 'person', c.position.y + 1);
+      p.mesh?.position.copy(p.position);
+    }
+    c.coasting = false; c.tumble = null; c.airborne = false; c.leftEmpty = true;
+    c.siren = false; c.mesh.visible = false; c._farHidden = false;
+    for (const lamp of c.headLights || []) lamp.intensity = 0;
+    if (c.trailer) { c.trailer.mesh?.removeFromParent(); c.trailer.group?.removeFromParent(); c.trailer = null; }
+    if (c.lifted) { c.lifted.mesh?.removeFromParent(); c.lifted = null; }
   }
 
   // The car's body taken off its root, and what went only with that kind of vehicle forgotten (restyleCar, boardTrain)
@@ -2333,6 +2386,7 @@ class ThirdPersonControllerManager {
     };
     for (const [m, reach] of [['car', 4.2], ['cyclist', 2.4], ['kayak', 7], ['helicopter', 7.5]]) {
       const e = this.entities[m];
+      if (carDamage.dead(e)) continue;
       // airstairs or a ground truck left standing are taken back as the airport's (nearestGround below)
       if (m === 'car' && GROUND_KINDS.has(e.machine) && !this.airport?.groundHeld && this.airport?.nearestGround?.(e.position.x, e.position.z, 1, e.machine)) continue;
       if (m === 'helicopter' && e.position.y - this.helicopterFloor(e, e.position.y) > 0.8) continue;
@@ -2829,7 +2883,7 @@ class ThirdPersonControllerManager {
         if (entity?.type === 'cyclist' && into > RIDER_THROW_SPEED && into > Math.abs(entity.speed) * 0.6) {
           this._riderThrow = Math.max(this._riderThrow || 0, Math.abs(entity.speed));
         }
-        if (this._collisionListener && entity && entity.type !== 'person' && !c.quiet) {
+        if (entity && entity.type !== 'person' && !c.quiet) {
           const sin = carEntity ? sinH : Math.sin(entity.heading);
           const cos = carEntity ? cosH : Math.cos(entity.heading);
           const approachSpeed = -((sin * entity.speed + (entity.vx || 0)) * nx + (cos * entity.speed + (entity.vz || 0)) * nz);
@@ -3156,6 +3210,7 @@ class ThirdPersonControllerManager {
       }
       o.cx += nx * depth; o.cz += nz * depth;
       const vn = p.vx * nx + p.vz * nz;
+      carDamage.hit({ a: p, b: c, speed: -vn });
       if (vn < 0) {
         p.vx -= nx * vn * 1.15; p.vz -= nz * vn * 1.15;
         p.w *= 0.6;
@@ -3329,6 +3384,7 @@ class ThirdPersonControllerManager {
   }
 
   update(dt, elapsed, focusPos = null) {
+    if (carDamage.dead(this.entities.car)) this.destroyCar();
     const heli = this.entities.helicopter;
     // the rotors turn while it's flown or still coming down on its own, and wind down once it stands empty on its floor
     const flying = this.activeMode === 'helicopter' || heli.coasting
@@ -3377,7 +3433,7 @@ class ThirdPersonControllerManager {
     // from it
     const left = this.entities.car;
     // (not the train they drive, left standing: it's the train)
-    if (this.activeMode !== 'car' && left && !left.train && this.railways?.trains?.length) {
+    if (this.activeMode !== 'car' && left && !carDamage.dead(left) && !left.train && this.railways?.trains?.length) {
       this.collideTrains(left);
       if (Math.abs(left.speed) > 0.05 || Math.hypot(left.vx || 0, left.vz || 0) > 0.05) left.coasting = true;
     }
@@ -3393,6 +3449,7 @@ class ThirdPersonControllerManager {
     for (const key in FAR_HIDDEN) {
       const e = this.entities[key];
       if (!e?.mesh) continue;
+      if (carDamage.dead(e)) { e.mesh.visible = false; continue; }
       let far = key !== this.activeMode;
       for (const m of VIEWS) {
         if (!far) break;
@@ -3755,6 +3812,7 @@ class ThirdPersonControllerManager {
       for (const k of this.nearColliders(c.position.x, c.position.z, 8)) {
         if (isStadium(k) || k.parked || k.thin || this._carStanding?.has(k)) continue;
         if (buildingContact(k, c.position.x, c.position.y, c.position.z, body, hit)) {
+          carDamage.hit({ a: c, b: k, speed: -((sn * c.speed + c.vx) * hit.nx + (cs * c.speed + c.vz) * hit.nz) });
           c.position.x += hit.nx * hit.depth;
           c.position.z += hit.nz * hit.depth;
           c.speed *= -0.15;

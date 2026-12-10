@@ -9,3 +9,8 @@ The first commit that adds this folder is the stock copy, byte for byte; every c
 stock. `three-fork.patch` beside this file is that whole diff (`diff -u` of `Web/three` against this folder).
 
 The native hosts (`native/host`) still load `Web/three/`.
+
+The WebGL backend also forwards the renderer's `powerPreference` to the browser, so the game's
+`high-performance` request reaches GPU selection on laptops with integrated and discrete graphics.
+This remains a browser/OS preference, not a guarantee. If context creation fails, initialization reports
+the browser's `webglcontextcreationerror` message instead of calling methods on a null context.

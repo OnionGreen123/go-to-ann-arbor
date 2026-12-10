@@ -20,11 +20,12 @@ const TIERS = {
   // within 35 cm, uploads spread over frames, 1056x594, a seventh of the cars, a tenth of the people. Its trees are drawn
   // each in its own shape, not all shapes merged as on the Xbox (every tree ran every shape's corners there: 7.3M
   // triangles a frame, against 3M so, for a hundred or so more draws)
-  phone: { name: 'phone', stream: 500, keepBeyond: 120, ground: 0.35, shadows: false, groundShade: true, far: 9000, landmarkReach: 700, spreadLoads: true, warmReach: 400, shadowTile: 768, shadowFar: 110, bloom: false, antialias: false, scale: 0.55, traffic: 0.15, people: 0.1, farCut: 0.2, outskirts: true },
+  phone: { name: 'phone', stream: 500, keepBeyond: 120, ground: 0.35, shadows: false, groundShade: true, far: 9000, landmarkReach: 700, spreadLoads: true, warmReach: 400, shadowTile: 768, shadowFar: 110, bloom: false, ao: false, antialias: false, compilePool: 1, backgroundCompile: false, scale: 0.55, traffic: 0.15, people: 0.1, farCut: 0.2, outskirts: true },
   // a slower computer (a few cores, little memory, a laptop's built-in graphics, or one whose frames took too long to
   // work out last time): the city within 750 m, let go of 200 m beyond, no sun shadows (soft blobs on the ground instead) or glow,
-  // drawn at 1536x864, under half the cars and people, and less drawn far off
-  slow: { name: 'slow', stream: 750, keepBeyond: 200, ground: 0.2, shadows: false, groundShade: true, spreadLoads: true, warmReach: 600, landmarkReach: 1400, bloom: false, antialias: false, scale: 0.8, traffic: 0.4, people: 0.3, farCut: 0.45, outskirts: true },
+  // drawn at 1536x864, under half the cars and people, and less drawn far off. Like phone, startup compiles one job at
+  // a time and leaves additional shaders for their first draw: bulk background warm-up can overwhelm the GPU driver.
+  slow: { name: 'slow', stream: 750, keepBeyond: 200, ground: 0.2, shadows: false, groundShade: true, spreadLoads: true, warmReach: 600, landmarkReach: 1400, bloom: false, ao: false, antialias: false, compilePool: 1, backgroundCompile: false, scale: 0.8, traffic: 0.4, people: 0.3, farCut: 0.45, outskirts: true },
   // the Xbox's web view: the phone's city, drawn nearer still (its GPU takes about a twentieth of what a Mac draws of
   // the whole city, and split screen draws it twice), the hills' ground cut to follow them within 35 cm rather than
   // 10 (terrain.js: the ground was most of what's drawn), drawn at the full 1920x1080 (the frame isn't held up by its size, and 1440x810 stretched up looked soft); no sun shadows
@@ -33,7 +34,7 @@ const TIERS = {
   // (outskirts.js), which shows where the near ground hasn't come in yet rather than the white of the sky. Its edges
   // aren't smoothed: four samples a pixel of the city's bright color and its extra targets held it well short of 30
   // frames a second, as did the things drawn farther out and the traffic
-  xbox: { name: 'phone', stream: 600, ground: 0.35, shadows: false, groundShade: true, mergeTrees: 60000, far: 14000, landmarkReach: 1000, spreadLoads: true, warmReach: 700, shadowTile: 768, shadowFar: 110, bloom: false, antialias: false, scale: 1, traffic: 0.22, people: 0.15, farCut: 0.26, outskirts: true }
+  xbox: { name: 'phone', stream: 600, ground: 0.35, shadows: false, groundShade: true, mergeTrees: 60000, far: 14000, landmarkReach: 1000, spreadLoads: true, warmReach: 700, shadowTile: 768, shadowFar: 110, bloom: false, ao: false, antialias: false, scale: 1, traffic: 0.22, people: 0.15, farCut: 0.26, outskirts: true }
 };
 
 // A phone or a tablet: an iPad says it's a Mac, but has a touch screen

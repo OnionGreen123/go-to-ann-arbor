@@ -1,5 +1,6 @@
 import * as THREE from 'three/webgpu';
 import { log } from '../lamp-game.js';
+import { carDamage, isDamageableCar, parkingCarId } from './car-state.js';
 import { curbCuts } from './yards.js';
 import { PARKING_LOTS } from './city-config.js';
 import { GEO } from './city-geodata.js';
@@ -286,6 +287,7 @@ function buildParkedCars(group, nearTrack = null, decks = [], keepOut = null, ri
     Object.assign(car, { mid, halfL: hz, halfW: hx, mass: MASS[kind] ?? spec.mass ?? 1600, vx: 0, vz: 0, w: 0 });
     car.mat = matrixOf(car);
     car.wheelMats = spec.moto ? null : wheelsOf(car); // (a bike's wheels are part of its model)
+    carDamage.bind(car, s.carId || parkingCarId(s.x, s.z, s.y || 0), kind, forget);
     return car;
   };
   // (its middle, its nose and its tail, and a metre past each end: a car nosed into a wall stands in it)
@@ -313,6 +315,8 @@ function buildParkedCars(group, nearTrack = null, decks = [], keepOut = null, ri
   };
   // streamed: the spots by cell, and the most cars of each kind there are ever within reach, for the meshes' room
   const cellKey = (x, z) => Math.floor(x / CELL) * 100000 + Math.floor(z / CELL);
+  for (const s of spots) if (isDamageableCar(kindAt(s))) s.carId = parkingCarId(s.x, s.z, s.y || 0);
+  spots = spots.filter((s) => carDamage.sourceAvailable(s.carId));
   const spotCells = new Map();
   const most = {};
   if (streamed) {
@@ -473,6 +477,7 @@ function buildParkedCars(group, nearTrack = null, decks = [], keepOut = null, ri
       if (builtCells.has(k) || cellDist(k) > STREAM_R) continue;
       const cars = [];
       for (const s of list) {
+        if (!carDamage.sourceAvailable(s.carId)) continue;
         if (goneAt.has(spotKey(s.x, s.z)) || goneAt.has(spotKey(s.x, s.z, s.y || 0))) continue;
         if (blocked && (s.driveway ? inHouse(s) : underRoof(s))) continue;
         cars.push(carOf(s));
@@ -642,6 +647,7 @@ function buildParkedCars(group, nearTrack = null, decks = [], keepOut = null, ri
     c.collider.maxY = -Infinity;
     rolling.delete(c);
     lastX = Infinity;
+    if (carDamage.dead(c)) onColliders?.([], new Set([c.collider]));
   }
   // Its tree knocked off its roof (holidays.js): no longer drawn on it; answers its matrix as it was, or null
   function dropDeco(c) {
@@ -735,7 +741,9 @@ function buildParkedCars(group, nearTrack = null, decks = [], keepOut = null, ri
       readBody(c, bodyA);
       readBody(o, bodyB);
       const bvx = o.vx, bvz = o.vz;
-      if (resolveVehicleContact(bodyA, bodyB, hit) > 0) {
+      const impact = resolveVehicleContact(bodyA, bodyB, hit);
+      carDamage.hit({ a: c, b: o, speed: impact });
+      if (impact > 0) {
         c.vx = bodyA.vx; c.vz = bodyA.vz; c.w = bodyA.angularVel;
         if (T) { T.v.x = bodyA.vx; T.v.z = bodyA.vz; }
         o.vx = bodyB.vx; o.vz = bodyB.vz; o.w = bodyB.angularVel;
@@ -826,22 +834,27 @@ function buildParkedCars(group, nearTrack = null, decks = [], keepOut = null, ri
   const history = [];
   // (car null: only `drop` is left, when the player took a car out of traffic instead)
   function take(car, drop) {
-    if (car?.gone || (!car && !drop)) return null;
+    if (car?.gone || carDamage.dead(car) || (!car && !drop)) return null;
+    if (drop && carDamage.dead(drop.carId)) drop = null;
     if (car) {
       car.gone = true;
       car.collider.maxY = -Infinity;
       goneAt.add(spotKey(car.home[0], car.home[1], car.home[2]));
+      if (car.carId) carDamage.claim(car.carId, 'taken', car);
     }
     let left = null;
     if (drop && specOf(drop.kind)) {
+      if (isDamageableCar(drop.kind) && !drop.carId) drop = { ...drop, carId: carDamage.allocate() };
       let set = sets.find((s) => s.kind === drop.kind);
       if (!set) sets.push(set = setFor(drop.kind));
+      if (set.cars.length >= set.capacity) sets.push(set = setFor(drop.kind));
       if (set.cars.length < set.capacity) {
         left = record(drop, drop.kind, drop.hex, drop.style ?? 0);
         if (drop.lit) left.lit = true;
         set.cars.push(left);
         set.left.push(left);
         colliders.push(left.collider);
+        if (left.carId) carDamage.claim(left.carId, 'parked', { ...drop, carId: left.carId });
       }
     }
     lastX = Infinity;
@@ -849,7 +862,7 @@ function buildParkedCars(group, nearTrack = null, decks = [], keepOut = null, ri
     if (history.length > 40) history.shift();
     // (what's on its roof or bed goes with it, as drawn: car-cargo.js)
     const cargo = car && car.cargo && car.cargoOn && !car.rack && !car.deco ? { cargo: car.cargo, cargoHex: car.cargoHex } : {};
-    return { look: car ? { kind: car.kind, hex: car.hex, style: car.style, deco: car.deco || 0, ...(car.rack ? { rack: car.rack, bikeHex: car.bikeHex, bike: car.bike } : {}), ...cargo } : null, collider: left?.collider ?? null };
+    return { look: car ? { carId: car.carId, kind: car.kind, hex: car.hex, style: car.style, deco: car.deco || 0, ...(car.rack ? { rack: car.rack, bikeHex: car.bikeHex, bike: car.bike } : {}), ...cargo } : null, collider: left?.collider ?? null };
   }
 
   // The cars taken and left in an earlier play, again
@@ -889,6 +902,11 @@ function buildParkedCars(group, nearTrack = null, decks = [], keepOut = null, ri
   // boxes handed on as they change (`onColliders`). Streamed, the cells are made afresh, which also puts the shoved cars
   // back; otherwise a car shoved stays where it was shoved to.
   function reset() {
+    // Resetting travel/time is not a new world. Preserve cars and their identities.
+    saveCarLocations();
+    lastX = Infinity;
+    return;
+    /* Legacy full-world reset:
     rolling.clear();
     goneAt.clear();
     if (streamed) {
@@ -925,10 +943,27 @@ function buildParkedCars(group, nearTrack = null, decks = [], keepOut = null, ri
     // (the cars standing in buildings, all back above, taken away again)
     roofsCleared = streamed || !blocked;
     if (!roofsCleared) clearRoofs();
+    */
+  }
+
+  function saveCarLocations() {
+    for (const set of sets) for (const c of set.left) {
+      if (c.carId && !c.gone && !carDamage.dead(c)) carDamage.claim(c.carId, 'parked', c);
+    }
+  }
+  function restoreCars() {
+    const added = [];
+    const present = new Set(sets.flatMap((s) => s.left.filter((c) => !c.gone).map((c) => c.carId)));
+    for (const look of carDamage.parked()) {
+      if (present.has(look.carId) || ![look.x, look.z, look.yaw].every(Number.isFinite)) continue;
+      const result = take(null, look);
+      if (result?.collider) added.push(result.collider);
+    }
+    return added;
   }
 
   console.info(`[parked] ${spots.length} parked cars, ${spots.filter((s) => s.street).length} on the streets`);
-  return { group, colliders, update, step, wake, tumble, spill, dropDeco, dropBike, unsave, forget, count: spots.length, nearest, take, replay, reset, loose, history,
+  return { group, colliders, update, step, wake, tumble, spill, dropDeco, dropBike, unsave, forget, saveCarLocations, restoreCars, count: spots.length, nearest, take, replay, reset, loose, history,
     set onColliders(fn) { onColliders = fn; }, set onCargo(fn) { onCargo = fn; }, set near(fn) { near = fn; } };
 }
 

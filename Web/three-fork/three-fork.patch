@@ -1,15 +1,15 @@
---- three/three.webgpu.js	2026-12-07 12:14:33
-+++ three-fork/three.webgpu.js	2026-12-09 16:46:37
-@@ -5883,6 +5883,8 @@
- 		drawParams.instanceCount = instanceCount;
+--- three/three.webgpu.js
++++ three-fork/three.webgpu.js
+@@ -5884,6 +5884,8 @@ class RenderObject {
  
  		if ( object.isBatchedMesh === true ) return drawParams;
-+
-+		if ( group !== null && group.isMultiRanges === true ) return drawParams; // three-fork
  
++		if ( group !== null && group.isMultiRanges === true ) return drawParams; // three-fork
++
  		let rangeFactor = 1;
  
-@@ -9293,6 +9295,8 @@
+ 		if ( material.wireframe === true && ! object.isPoints && ! object.isLineSegments && ! object.isLine && ! object.isLineLoop ) {
+@@ -9293,6 +9295,8 @@ class RenderList {
  
  		this.renderItemsIndex = 0;
  
@@ -18,11 +18,10 @@
  		this.opaque.length = 0;
  		this.transparentDoublePass.length = 0;
  		this.transparent.length = 0;
-@@ -9379,7 +9383,17 @@
- 		// with a reversed depth buffer the projected z is inverted
+@@ -9380,6 +9384,16 @@ class RenderList {
  
  		if ( this.camera.reversedDepth === true ) z = - z;
-+
+ 
 +		// three-fork: a piece of a multi-range mesh adds its range to that mesh's one draw in this list
 +		const multiRange = object.multiRange;
 +
@@ -30,18 +29,16 @@
 +
 +			this.pushMultiRange( object, multiRange, groupOrder, z, clippingContext );
 +			return;
- 
++
 +		}
 +
  		const renderItem = this.getNextRenderItem( object, geometry, material, groupOrder, z, group, clippingContext );
  
  		if ( object.occlusionTest === true && this._lastOcclusionObject !== object ) {
-@@ -9415,8 +9429,61 @@
- 	 * @param {number} groupOrder - The current group order.
- 	 * @param {number} z - Th 3D object's depth value (z value in clip space).
+@@ -9417,6 +9431,59 @@ class RenderList {
  	 * @param {?number} group - {?Object} group - Only relevant for objects using multiple materials. This represents a group entry from the respective `BufferGeometry`.
-+	 * @param {ClippingContext} clippingContext - The current clipping context.
-+	 */
+ 	 * @param {ClippingContext} clippingContext - The current clipping context.
+ 	 */
 +	/**
 +	 * three-fork: adds a piece's range (`{ mesh, start, count }`, start in bytes for an indexed geometry, in vertices if
 +	 * not) to its multi-range mesh's draw in this list, the first of its pieces putting that draw in the list. The mesh
@@ -54,8 +51,8 @@
 +	 * @param {{mesh: Mesh, start: number, count: number, instanced: ?boolean}} multiRange - The piece's range.
 +	 * @param {number} groupOrder - The current group order.
 +	 * @param {number} z - The piece's depth value.
- 	 * @param {ClippingContext} clippingContext - The current clipping context.
- 	 */
++	 * @param {ClippingContext} clippingContext - The current clipping context.
++	 */
 +	pushMultiRange( object, multiRange, groupOrder, z, clippingContext ) {
 +
 +		if ( multiRange.instanced === true && object.count === 0 ) return;
@@ -98,16 +95,15 @@
  	unshift( object, geometry, material, groupOrder, z, group, clippingContext ) {
  
  		const renderItem = this.getNextRenderItem( object, geometry, material, groupOrder, z, group, clippingContext );
-@@ -26210,7 +26277,17 @@
- 			}
+@@ -26211,6 +26278,16 @@ class Renderer {
  
  			material = overrideMaterial;
-+
+ 
 +			// three-fork: compiled ahead (compileAsync), the pipeline is built later from the material as it is then, when
 +			// the override material has its own nodes back: the build is given a copy holding this object's. (Never drawn
 +			// with: the frame's own draw builds from the override material, to the same shader, made by then.)
 +			if ( this._compilationPromises !== null ) {
- 
++
 +				material = overrideMaterial.clone();
 +				material.isShadowPassMaterial = overrideMaterial.isShadowPassMaterial;
 +
@@ -116,11 +112,10 @@
  		}
  
  		//
-@@ -26328,7 +26405,33 @@
- 		//
+@@ -26329,6 +26406,32 @@ class Renderer {
  
  		if ( this._pipelines.isReady( renderObject ) ) {
-+
+ 
 +			// three-fork: a multi-range mesh's ranges in this list, for the backend's multi-draw
 +			if ( group !== null && group.isMultiRanges === true ) {
 +
@@ -136,7 +131,7 @@
 +					for ( let i = 0; i < group.count; i ++ ) {
 +
 +						const member = group.members[ i ];
- 
++
 +						this._attributes.update( member.instanceMatrix, AttributeType.VERTEX );
 +
 +						for ( const name of object.multiRangeInstanced ) this._attributes.update( member.geometry.attributes[ name ], AttributeType.VERTEX );
@@ -150,11 +145,48 @@
  			this.backend.draw( renderObject, this.info );
  
  			if ( refreshType !== RenderObjectRefreshType.NONE ) this._nodes.updateAfter( renderObject );
-@@ -36558,11 +36661,193 @@
- 	 * @param {number} vertexCount - The vertex count.
+@@ -35699,10 +35802,35 @@ class WebGLBackend extends Backend {
+ 			antialias: renderer.currentSamples > 0,
+ 			alpha: true, // always true for performance reasons
+ 			depth: renderer.depth,
+-			stencil: renderer.stencil
++			stencil: renderer.stencil,
++			powerPreference: parameters.powerPreference || 'default' // three-fork: honor the app's GPU preference on WebGL too
+ 		};
+ 
+-		const glContext = ( parameters.context !== undefined ) ? parameters.context : renderer.domElement.getContext( 'webgl2', contextAttributes );
++		// three-fork: retain the browser's creation failure instead of dereferencing a null context below.
++		let glContext = parameters.context;
++		let creationError = '';
++		const onContextCreationError = ( event ) => { creationError = event.statusMessage || ''; };
++
++		if ( glContext === undefined ) {
++
++			renderer.domElement.addEventListener( 'webglcontextcreationerror', onContextCreationError, false );
++			try {
++
++				glContext = renderer.domElement.getContext( 'webgl2', contextAttributes );
++
++			} finally {
++
++				renderer.domElement.removeEventListener( 'webglcontextcreationerror', onContextCreationError, false );
++
++			}
++
++		}
++
++		if ( glContext === null ) {
++
++			throw new Error( 'WebGLBackend: Unable to create a WebGL 2 context.' + ( creationError ? ' ' + creationError : '' ) );
++
++		}
+ 
+ 	 	function onContextLost( event ) {
+ 
+@@ -36559,9 +36687,191 @@ class WebGLBackend extends Backend {
  	 * @param {number} instanceCount - The intance count.
  	 * @param {WebGLProgram} programGPU - The raw WebGL shader program.
-+	 */
+ 	 */
 +	/**
 +	 * three-fork: draws each instanced piece of a multi-range mesh in sight, with the merged mesh's program, geometry and
 +	 * bindings, pointing its instanced attributes at the piece's own buffers: one draw of three's for all the pieces, a
@@ -262,7 +294,7 @@
 +	 * @param {Array<WebGLBuffer>} buffers - The piece's buffer for each slot.
 +	 * @param {?WebGLBuffer} indexGPU - The index buffer.
 +	 * @return {WebGLVertexArrayObject} The VAO.
- 	 */
++	 */
 +	_createMultiRangeVAO( attributes, slots, buffers, indexGPU ) {
 +
 +		const { gl } = this;
@@ -337,26 +369,24 @@
  
 -		if ( object.isBatchedMesh ) {
 +		if ( object.isMultiRangeMesh === true ) { // three-fork
- 
++
 +			renderer.renderMultiDraw( object._multiDrawStarts, object._multiDrawCounts, object._multiDrawCount );
 +
 +		} else if ( object.isBatchedMesh ) {
-+
+ 
  			if ( this.hasFeature( 'WEBGL_multi_draw' ) === false ) {
  
- 				const { gl } = this;
-@@ -36715,7 +37000,14 @@
- 		} else {
+@@ -36718,6 +37028,13 @@ class WebGLBackend extends Backend {
  
- 			renderer.index = 0;
-+
-+		}
-+
+ 		}
+ 
 +		if ( object.isMultiRangeMesh === true && object.multiRangeInstanced !== undefined ) { // three-fork
- 
++
 +			this._drawMultiRangeInstances( renderObject, renderer );
 +			return;
 +
- 		}
- 
++		}
++
  		if ( renderObject.camera.isArrayCamera === true && renderObject.camera.cameras.length > 0 && renderObject.camera.isMultiViewCamera === false ) {
+ 
+ 			const cameraData = this.get( renderObject.camera );

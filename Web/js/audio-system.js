@@ -177,7 +177,7 @@ class CityAudioSystem {
     this.collisionSequence = 0;
     this.collisionSystems = [simulation.controllerManager, simulation.trafficSystem];
     this.onCollision = (impact) => this.crash(impact);
-    for (const system of this.collisionSystems) system.setCollisionListener?.(this.onCollision);
+    this.collisionUnsubscribes = this.collisionSystems.map((system) => system.addCollisionListener(this.onCollision));
     this.motorParams = { speed: 0, load: 0, verticalSpeed: 0, doppler: 1, seed: 0 };
     this.windParams = { speed: 0, altitude: 0, night: 0, traffic: 0, enclosure: 0 };
     this.footPosition = { x: 0, y: 0, z: 0, seed: 0 };
@@ -960,7 +960,7 @@ class CityAudioSystem {
 
   dispose() {
     this.disposed = true;
-    for (const system of this.collisionSystems) system.setCollisionListener?.(null);
+    for (const unsubscribe of this.collisionUnsubscribes) unsubscribe();
     document.removeEventListener('pointerdown', this.onGesture);
     document.removeEventListener('pointerup', this.onGesture);
     document.removeEventListener('touchend', this.onGesture);

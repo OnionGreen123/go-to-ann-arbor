@@ -35802,10 +35802,35 @@ class WebGLBackend extends Backend {
 			antialias: renderer.currentSamples > 0,
 			alpha: true, // always true for performance reasons
 			depth: renderer.depth,
-			stencil: renderer.stencil
+			stencil: renderer.stencil,
+			powerPreference: parameters.powerPreference || 'default' // three-fork: honor the app's GPU preference on WebGL too
 		};
 
-		const glContext = ( parameters.context !== undefined ) ? parameters.context : renderer.domElement.getContext( 'webgl2', contextAttributes );
+		// three-fork: retain the browser's creation failure instead of dereferencing a null context below.
+		let glContext = parameters.context;
+		let creationError = '';
+		const onContextCreationError = ( event ) => { creationError = event.statusMessage || ''; };
+
+		if ( glContext === undefined ) {
+
+			renderer.domElement.addEventListener( 'webglcontextcreationerror', onContextCreationError, false );
+			try {
+
+				glContext = renderer.domElement.getContext( 'webgl2', contextAttributes );
+
+			} finally {
+
+				renderer.domElement.removeEventListener( 'webglcontextcreationerror', onContextCreationError, false );
+
+			}
+
+		}
+
+		if ( glContext === null ) {
+
+			throw new Error( 'WebGLBackend: Unable to create a WebGL 2 context.' + ( creationError ? ' ' + creationError : '' ) );
+
+		}
 
 	 	function onContextLost( event ) {
 

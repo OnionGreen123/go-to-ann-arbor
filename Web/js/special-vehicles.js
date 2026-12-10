@@ -1,6 +1,7 @@
 import * as THREE from 'three/webgpu';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import { asset, log } from '../lamp-game.js';
+import { carDamage } from './car-state.js';
 import { groundHeight, groundTilt, riverDepth } from './terrain.js';
 import { GEO as CITY } from './city-geodata.js';
 import { MOTO_SPECS } from './motorcycles.js';
@@ -775,6 +776,7 @@ async function buildSpecialVehicles(group, nearTrack = null, solids = [], avoid 
   let held = null; // (the one the player's in)
   // one stood at (x, z) facing `yaw`: its body, where it's drawn, and its box
   const stand = (v, x, z, yaw) => {
+    if (carDamage.dead(v)) { v.gone = true; v.group.visible = false; v.collider.maxY = -Infinity; return; }
     const y = groundHeight(x, z), [pitch, roll] = groundTilt(x, z, yaw, v.kind === 'buggy' ? 2.8 : 8, 2);
     Object.assign(v, { x, z, yaw, gone: false });
     v.group.position.set(x, y, z);
@@ -806,7 +808,12 @@ async function buildSpecialVehicles(group, nearTrack = null, solids = [], avoid 
     const col = { solid: true, obb: {}, special: kind };
     colliders.push(col);
     const v = { kind, hex, home: home ? [x, z, yaw] : null, group: g, dump, collider: col, gone: false };
+    carDamage.bind(v, `special:${kind}:${Math.round(x * 100)},${Math.round(z * 100)}`, kind, hide);
+    col.damageCar = v;
     stand(v, x, z, yaw);
+    const saved = carDamage.entry(v.carId);
+    if (saved?.owner === 'parked') stand(v, saved.look.x, saved.look.z, saved.look.yaw);
+    else if (!carDamage.sourceAvailable(v.carId)) hide(v);
     parked.push(v);
     return v;
   };
@@ -918,16 +925,19 @@ async function buildSpecialVehicles(group, nearTrack = null, solids = [], avoid 
     },
     // taken: gone from where it stood; its look for the player's car
     take(v) {
+      if (carDamage.dead(v)) return null;
       if (v.kind === 'rollback') return this.rigs.takeRollback(v.r);
       if (held && held !== v && held.gone && held.home) stand(held, ...held.home);
       held = v;
       hide(v);
-      return { kind: v.kind, hex: v.hex };
+      if (v.carId) carDamage.claim(v.carId, 'taken', v);
+      return { carId: v.carId, kind: v.kind, hex: v.hex };
     },
     // left: stood where the player got out (the one they took, moved there: never another made, nor a copy left behind)
     leave(look, x, z, yaw) {
+      if (carDamage.dead(look.carId)) return [];
       if (look.kind === 'rollback') return this.rigs?.leaveRollback(look, x, z, yaw) || [];
-      let v = held?.kind === look.kind ? held : parked.find((o) => o.gone && o.kind === look.kind && o.hex === look.hex)
+      let v = look.carId ? parked.find((o) => o.carId === look.carId) : held?.kind === look.kind ? held : parked.find((o) => o.gone && o.kind === look.kind && o.hex === look.hex)
         || parked.find((o) => o.gone && o.kind === look.kind);
       held = null;
       if (v) {
@@ -938,11 +948,17 @@ async function buildSpecialVehicles(group, nearTrack = null, solids = [], avoid 
         }
         stand(v, x, z, yaw);
       } else v = place(look.kind, x, z, yaw, look.hex ?? PAINTS[look.kind][0], look.kind !== 'bus');
+      if (v.carId) carDamage.claim(v.carId, 'parked', { ...look, x, z, yaw });
       return [v.collider];
     },
     // a reloaded game whose player was in one: the one of that kind (and paint) nearest them is the one they're in,
     // gone from its spot
     claim(look, x, z) {
+      if (look.carId) {
+        held = parked.find((v) => v.carId === look.carId) || null;
+        if (held) hide(held);
+        return;
+      }
       if (look.kind === 'rollback') { this.rigs?.claimRollback(look, x, z); return; }
       let best = null, bestD = Infinity;
       for (const v of parked) {
@@ -956,6 +972,7 @@ async function buildSpecialVehicles(group, nearTrack = null, solids = [], avoid 
     home() {
       held = null;
       for (const v of parked) {
+        if (v.carId) { if (carDamage.dead(v)) hide(v); continue; }
         if (v.home) stand(v, ...v.home);
         else hide(v);
       }
@@ -990,7 +1007,7 @@ function liftAction(c, cm) {
 }
 // lift it: taken from the parked cars, made the player's to tow (its body built as the player's car is), swung in
 function liftCar(c, cm, act) {
-  const p = act.p, look = { kind: p.kind, hex: p.hex, style: p.style ?? 0 };
+  const p = act.p, look = { carId: p.carId, kind: p.kind, hex: p.hex, style: p.style ?? 0 };
   const root = new THREE.Group();
   const entity = cm.createCarEntity(look, root, null);
   for (const s of entity.headLights || []) { s.removeFromParent(); s.target?.removeFromParent(); }
@@ -1008,6 +1025,9 @@ function liftCar(c, cm, act) {
   // (its box to traffic, which stops short of it: main.js stillBodies)
   const body = { position: root.position, heading: yaw, boxW: p.halfW ?? 0.95, boxL: half };
   c.lifted = { look, mesh: root, entity, tr, L, overhang: half * 0.82, wheelR: 0.33, hx, hz, end: act.end, yaw, body, px: tr.ax, pz: tr.az, lastYaw: tr.yaw };
+  carDamage.bind(entity, p.carId, p.kind, () => { if (c.lifted?.entity === entity) { dropLifted(c.lifted); c.lifted = null; } });
+  body.damageCar = entity;
+  carDamage.claim(p.carId, 'parked', { ...look, x: p.x, z: p.z, y: p.y, yaw: p.yaw });
   // (drawn where it stands from the first frame, not where it was made)
   root.position.set(hx - Math.sin(tr.yaw) * half * 0.82, p.g + (p.y || 0), hz - Math.cos(tr.yaw) * half * 0.82);
   poseLifted(c, c.lifted, cm, 0);
@@ -1019,6 +1039,7 @@ function lowerCar(c, cm, sling = false) {
   if (!t) return null;
   c.lifted = null;
   dropLifted(t);
+  if (carDamage.dead(t.look.carId)) return null;
   const ys = Math.sin(t.tr.yaw), yc = Math.cos(t.tr.yaw);
   const mx = t.hx - ys * t.overhang, mz = t.hz - yc * t.overhang;
   // (lifted by its front, the car faces the truck; by its back, away from it)

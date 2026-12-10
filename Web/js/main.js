@@ -118,6 +118,8 @@ import { VideoRecorder } from './recorder.js';
 import { createGroundShade } from './ground-shade.js';
 import { buildFarCity } from './far-city.js';
 import { createFarArterials } from './far-traffic.js';
+import { carDamage, isDamageableCar } from './car-state.js';
+import { createCarHealthUI } from './car-health-ui.js';
 
 // the code and its data in (index.html says so on the loading screen when they don't come)
 window.cityCodeLoaded = true;
@@ -513,14 +515,14 @@ async function initApp() {
   markInit('traffic');
   // Lamp: the far fleet on the freeways (US-23, I-94, M-14), beyond the near traffic's reach round the player: thinner
   // and not as far out on the lighter tiers
-  const highway = live.keep('highwayTraffic', () => cityPart((g) => createHighwayTraffic(g, freewayLanes(traffic.made.network), {
+  const highway = live.keep('highwayTrafficDamage', () => cityPart((g) => createHighwayTraffic(g, [], {
     hideNear: VEHICLE_RADIUS - 20,
     gapScale: TIER.name === 'full' ? 1 : TIER.name === 'light' ? 1.25 : TIER.name === 'slow' ? 2 : 3,
     farCull: 1600 * Math.max(0.5, TIER.farCut)
   })), { inputs: [grid, traffic], from: [CITY_MAP, 'js/road-network.js'] });
   const highwayTraffic = highway.made;
   // Lamp: and the far fleet on the arterials, beyond the near traffic's reach (far-traffic.js)
-  const arterial = live.keep('arterialTraffic', () => cityPart((g) => createFarArterials(g, traffic.made.network, {
+  const arterial = live.keep('arterialTrafficDamage', () => cityPart((g) => createFarArterials(g, null, {
     hideNear: VEHICLE_RADIUS - 20
   })), { inputs: [grid, traffic], from: [CITY_MAP, 'js/road-network.js', 'js/far-traffic.js'] });
   const arterialTraffic = arterial.made;
@@ -1087,7 +1089,7 @@ async function initApp() {
   const isOwnLook = (look) => (look.kind === 'sports' && look.hex === 0xffcb05) || (look.kind === 'wagon' && look.hex === 0x16181b);
   // The cars taken from parking spots and left in them in earlier plays (a part kept over a change has them still)
   // (a save that can't be played again, from a version that kept them otherwise, is forgotten rather than stopping the start)
-  if (!parkedCars.history.length) {
+  if (!load('carState') && !parkedCars.history.length) {
     try {
       addColliders(parkedCars.replay(load('parkedSwaps')));
     } catch (error) {
@@ -1098,6 +1100,7 @@ async function initApp() {
     }
   }
   // Where each way of getting around starts, a view of the city at each (heading 0 faces south, PI north)
+  addColliders(parkedCars.restoreCars());
   const SCENIC_STARTS = {
     // on the Diag, looking up Ingalls Mall to Burton Tower and Hill Auditorium
     person: { x: 845, z: 242, heading: Math.atan2(797 - 845, 23 - 242) },
@@ -1147,6 +1150,10 @@ async function initApp() {
   try {
     // Kept with Lamp's save(), which the preview keeps to one play, so every preview starts in the same place.
     const saved = load('player');
+    const savedCarId = carDamage.playerId('1');
+    if (saved && savedCarId && isDamageableCar(saved.carLook?.kind)) {
+      saved.carLook = { ...(carDamage.entry(savedCarId)?.look || saved.carLook), carId: savedCarId };
+    }
     if (saved?.version !== 2) {
       // a first play: each of them waiting at its own start, the player in the car on Main St
       for (const [mode, s] of Object.entries(SCENIC_STARTS)) {
@@ -1169,7 +1176,7 @@ async function initApp() {
       // (a train: the one they had, back where it stood on its line, theirs again; a line without it leaves them their
       // own car there)
       if (saved.carLook?.kind === 'train') { if (!controllerManager.resumeTrain(saved.carLook)) log('[rail] the train the player had is not on its line'); }
-      else if (saved.carLook && !isOwnLook(saved.carLook)) controllerManager.restyleCar(saved.carLook);
+      else if (saved.carLook) controllerManager.restyleCar(saved.carLook);
       // the machine they drove off in is no longer at its dig
       const sc = saved.entities?.car;
       // airstairs, the fuel truck or a tug driven and left standing are the airport's, the player's car hidden; while
@@ -1211,6 +1218,9 @@ async function initApp() {
 
   function savePlayerState() {
     try {
+      parkedCars.saveCarLocations();
+      for (const cm of colliderManagers) carDamage.player(cm.playerKey, cm.entities.car, cm.savedCarLook());
+      carDamage.flushSave();
       // one sitting down is kept where they stood to sit
       const entities = Object.fromEntries(Object.entries(controllerManager.entities).map(([mode, entity]) => [mode, entity.sitting || entity.swing ? {
         ...(entity.sitting || entity.swing).from, heading: entity.heading
@@ -1226,6 +1236,9 @@ async function initApp() {
     } catch { /* Storage may be disabled or full. */ }
   }
 
+  controllerManager.restoreCarHealth();
+  carDamage.flushDestroyed();
+  const carHealthUI = createCarHealthUI(carDamage);
   const keptCamera = live.keep('camera', () => CameraSystem.makeCamera());
   // a camera that once followed a broken position keeps it: start it again rather than draw nothing
   if (![keptCamera.position.x, keptCamera.position.y, keptCamera.position.z, keptCamera.quaternion.w].every(Number.isFinite)) {
@@ -1366,6 +1379,7 @@ async function initApp() {
   };
   trafficSystem.setBoatOffListener?.((hx, hz, yaw, thex, vx, vz) => truckRigs.dropBoat(hx, hz, yaw, thex, vx, vz));
   trafficSystem.setHardHitListener?.((v, pe, hit, dvPlayer, dvCar, body) => {
+    if (carDamage.dead(v) || carDamage.dead(pe)) return;
     if (pe !== controllerManager.entities.car) return;
     if (dvPlayer > TUMBLE_DV_OF_CAR && !pe.tumble) controllerManager.startTumble(pe, hit.nx, hit.nz, dvPlayer, hit.x, hit.z);
     // a tree on its roof goes on as the car was going before the hit, up off it
@@ -1388,9 +1402,9 @@ async function initApp() {
       }
     }
     if (dvCar < OTHER_TUMBLE_DV || v.bus || v.trailer || v.moto || v.riderRig || v.held || v.trap) return;
-    const taken = trafficSystem.takeCar(v.x, v.z, 0.6);
+    const taken = trafficSystem.takeCar(v.x, v.z, 0.6, null, v);
     if (!taken) return;
-    const done = parkedCars.take(null, { kind: taken.kind, hex: taken.hex, style: taken.style, deco: v.deco ?? taken.deco, ...(taken.rack ? { rack: taken.rack, bikeHex: taken.bikeHex, bike: v.bike } : {}), x: taken.x, z: taken.z, yaw: taken.yaw, y: 0, lit: true });
+    const done = parkedCars.take(null, { carId: taken.carId, kind: taken.kind, hex: taken.hex, style: taken.style, deco: v.deco ?? taken.deco, ...(taken.rack ? { rack: taken.rack, bikeHex: taken.bikeHex, bike: v.bike } : {}), x: taken.x, z: taken.z, yaw: taken.yaw, y: 0, lit: true });
     const p = done?.collider?.parked;
     if (!p) return;
     addColliders([done.collider]);
@@ -1398,7 +1412,7 @@ async function initApp() {
     parkedCars.tumble(p, -hit.nx, -hit.nz, dvCar, hit.x, hit.z, tumbleBody(controllerManager.carLook?.kind).b);
     // a wreck stays while the player's about, not for good (cleared once they're well away, and not kept for the next play)
     parkedCars.unsave(p);
-    wrecks.push(p);
+    if (!p.carId) wrecks.push(p); // Cars with health persist as the same parked car.
     log(`[crash] a ${taken.kind} in traffic wrecked at ${Math.round(dvCar * 2.237)} mph`);
   });
   trafficSystem.setPlayerStruckListener?.((vx, vz, speed, type, who = 0) => {
@@ -1829,6 +1843,10 @@ async function initApp() {
   }
 
   function selectMode(mode) {
+    if (mode === 'car' && carDamage.dead(controllerManager.entities.car)) {
+      showNotice('That car is destroyed. Walk to another car to drive it.');
+      return;
+    }
     // (a landmark's flyover doesn't follow the player into another vehicle)
     endChampionFlyover();
     selectingMode = true;
@@ -1867,6 +1885,7 @@ async function initApp() {
   // it's already close by (the car the player just stepped out of), when the player simply takes it
   function travelBy(mode) {
     const cm = controllerManager;
+    if (mode === 'car' && carDamage.dead(cm.entities.car)) { selectMode(mode); return; }
     if (mode === 'car' && GROUND_KINDS.has(cm.entities.car.machine) && !airportPart.made.groundHeld) retakeGround();
     if (mode === cm.activeMode || !cm.entities[mode]) { selectMode(mode); return; }
     // out of a car on the move or the helicopter in the air: on foot as F does it (thrown out, or a jump); into
@@ -1903,7 +1922,7 @@ async function initApp() {
     p.riding = null;
     cm.setMode('person');
     if (GROUND_KINDS.has(cm.entities.car.machine)) { const c = cm.entities.car; airportPart.made.leaveGround(c.position.x, c.position.z, c.heading, cartYaws(c)); }
-    if (!isOwnLook(cm.carLook)) cm.restyleCar({ kind: 'sports', hex: 0xffcb05, style: 0 });
+    // Keep the current car and its damage; reset is not a new saved world.
     // (and a train they drove or left standing back on its timetable: railways.js)
     railways.home?.();
     roadWork.home();
@@ -1923,14 +1942,15 @@ async function initApp() {
     for (const [mode, s] of Object.entries(SCENIC_STARTS)) {
       const e = cm.entities[mode];
       if (!e) continue;
+      if (carDamage.dead(e)) continue;
       // (setMode leaves the one before it standing empty, as it should be once the player is back in their car)
       cm.setMode(mode);
       if (s.atAirport != null) startInHelicopter(s); else cm.teleportActiveTo(s.x, s.z, s.heading, s.above ? groundHeight(s.x, s.z) + s.above : null);
       if (mode === 'kayak') { e.heading = s.heading; e.mesh.rotation.y = s.heading; }
       if (mode === 'car') cm.stopCar(e);
     }
-    p.riding = 'car';
-    selectMode('car');
+    p.riding = carDamage.dead(cm.entities.car) ? null : 'car';
+    selectMode(p.riding || 'person');
     // (and the police with it: no stars, no pursuit, no helicopter overhead, traffic.js resetPolice)
     trafficSystem.resetPolice?.();
     parkedCars.history.length = 0;
@@ -2208,12 +2228,13 @@ async function initApp() {
       // (a car on the tow truck's lift set down where it is first)
       if (car.lifted) { const down = lowerCar(car, cm); if (down?.collider) addColliders([down.collider]); }
       // the car the player had is left parked where it is (a machine from the road work, back on the ground there)
-      drop = { ...cm.carLook, x: car.position.x, z: car.position.z, yaw: car.heading,
+      drop = { ...cm.carLook, carId: car.carId, x: car.position.x, z: car.position.z, yaw: car.heading,
         y: Math.max(0, car.position.y - cm.getGroundHeight(car.position.x, car.position.z, 'car', -Infinity)) };
+      if (carDamage.dead(car)) drop = null;
       // (a train they had stands on its line where they left it: railways.js)
       if (car.train) { cm.leaveTrain(); drop = null; }
       else if (GROUND_KINDS.has(car.machine)) { airportPart.made.leaveGround(drop.x, drop.z, drop.yaw, cartYaws(car)); drop = null; }
-      else if (car.special) { addColliders(specials.leave(cm.carLook, drop.x, drop.z, drop.yaw)); dropColliderCells(); drop = null; }
+      else if (car.special && drop) { addColliders(specials.leave(cm.carLook, drop.x, drop.z, drop.yaw)); dropColliderCells(); drop = null; }
       else if (car.machine) { roadWork.leave(drop.x, drop.z, drop.yaw); dropColliderCells(); drop = null; }
       // a semi left parked whole, trailer and all; a pickup left parked with its trailer behind it (trailers.js)
       else if (car.rig === 'semi') { addColliders(truckRigs.leave(cm.carLook, drop.x, drop.z, drop.yaw, car.trailer?.yaw ?? drop.yaw)); dropColliderCells(); drop = null; }
@@ -2494,7 +2515,7 @@ async function initApp() {
     const add = (cm, bike, heli) => {
       const active = cm.getActiveEntity();
       for (const [mode, e] of Object.entries(cm.entities)) {
-        if (e === active || mode === 'person' || mode === 'kayak' || !e?.position) continue;
+        if (e === active || mode === 'person' || mode === 'kayak' || !e?.position || carDamage.dead(e)) continue;
         stillList.push(mode === 'cyclist' ? bodyOf(e, bike) : mode === 'helicopter' ? bodyOf(e, heli) : e);
       }
     };
@@ -2512,7 +2533,7 @@ async function initApp() {
     for (const b of lying) stillList.push(b);
     for (const c of parkedCars.loose?.(looseList) || []) {
       const o = c.collider.obb;
-      stillList.push({ position: { x: o.cx, y: c.g + c.y, z: o.cz }, heading: c.yaw, boxW: c.halfW, boxL: c.halfL });
+      stillList.push({ damageCar: c, position: { x: o.cx, y: c.g + c.y, z: o.cz }, heading: c.yaw, boxW: c.halfW, boxL: c.halfL });
     }
     return stillList;
   }
@@ -3094,9 +3115,9 @@ async function initApp() {
   if (document.fonts) document.fonts.ready.then(placeModeIndicator);
   markInit('ui');
 
-  // Compile shaders behind the loading screen. Overlapping compileAsync() jobs keep compilation moving
-  // while individual jobs yield to the browser.
-  const COMPILE_POOL = 16;
+  // Compile shaders behind the loading screen. Lightweight tiers limit the number of overlapping jobs to avoid
+  // flooding integrated graphics with shader builds. Higher tiers keep their existing parallel warm-up.
+  const COMPILE_POOL = TIER.compilePool ?? 16;
   const nextTask = () => (globalThis.scheduler?.yield ? globalThis.scheduler.yield() : new Promise((resolve) => setTimeout(resolve, 0)));
   async function precompileShaders() {
     await showLoadingStage('Preparing reflections and bloom...');
@@ -3181,7 +3202,7 @@ async function initApp() {
     let next = 0;
     let done = 0;
     const worker = async () => {
-      while (next < jobs.length) {
+      while (next < jobs.length && !renderer._isDeviceLost) {
         const job = jobs[next++];
         for (const object of job) await compile(object);
         done++;
@@ -3203,6 +3224,7 @@ async function initApp() {
   // (`detached`: objects made only to compile, in no scene: the cars a player might take, controllers.js)
   // (`unshadowed`: the shaders as split screen draws them, without the sun's shadows: see warmSplit)
   async function compileLater(jobs, { detached = false, what = 'far parts', unshadowed = false } = {}) {
+    if (TIER.backgroundCompile === false || renderer._isDeviceLost) return;
     const began = performance.now();
     let count = 0;
     // one of each material and geometry layout (as warmAhead does): the objects that share one share its shader
@@ -3216,6 +3238,7 @@ async function initApp() {
         if (!detached && !unshadowed) warmSeen.add(key);
       }
       await nextTask();
+      if (renderer._isDeviceLost) return;
       if (!object.parent && !detached) continue;
       const wasCulled = [];
       object.traverse((o) => { if (o.frustumCulled) { wasCulled.push(o); o.frustumCulled = false; } });
@@ -3280,6 +3303,7 @@ async function initApp() {
     return Math.max(0, Math.hypot(warmSphere.center.x - x, warmSphere.center.z - z) - warmSphere.radius);
   };
   function warmAhead(now) {
+    if (TIER.backgroundCompile === false || renderer._isDeviceLost) return;
     const { x, z } = cameraSystem.camera.position;
     if (now < warmScanAt && Math.hypot(x - warmFrom.x, z - warmFrom.z) < 150) return;
     warmFrom.x = x; warmFrom.z = z;
@@ -3302,6 +3326,7 @@ async function initApp() {
     let count = 0;
     while (warmQueue.length) {
       await nextTask();
+      if (renderer._isDeviceLost) { warmQueue.length = 0; break; }
       // the nearest to where the player is now
       const { x, z } = cameraSystem.camera.position;
       let best = 0;
@@ -3407,7 +3432,7 @@ async function initApp() {
     if (split.second) return;
     const cm = controllerManager;
     split.second = createSecondPlayer({ scene, colliders: allColliders, beside: cm, map: mapSystem, kept: split.kept,
-      share: { knockdowns: cm.knockdowns, wireSparks: cm.wireSparks, parkedCars: cm.parkedCars, railways: cm.railways, potholes: cm.potholes, parking: cm.parking,
+      share: { traffic: trafficSystem, addCarColliders: addColliders, knockdowns: cm.knockdowns, wireSparks: cm.wireSparks, parkedCars: cm.parkedCars, railways: cm.railways, potholes: cm.potholes, parking: cm.parking,
         playTop: cm.playTop, swings: cm.swings, skatePark: cm.skatePark, bleachers: cm.bleachers, mtbTrails: cm.mtbTrails, bikeRoutes: cm.bikeRoutes, pools: cm.pools, riverScale: cm.riverScale,
         // the humps' jolts and the road work's dirt pile to drive up (its machines are the first player's to take)
         speedHumps: cm.speedHumps, roadWork: { pileTop: (x, z) => roadWork.pileTop(x, z), nearestMachine: () => null },
@@ -3444,6 +3469,7 @@ async function initApp() {
     log(`[split] ${on ? 'two views side by side' : 'one view'}`);
   }
 
+  let damageSaveWarning = false;
   let frameAt = 0; // (when the last frame began, by the clock: see rawDt)
   let radarTick = false;
   // (the police helicopter's roofs: the tallest building within 15 m of a point, so it flies low but over them)
@@ -3468,6 +3494,8 @@ async function initApp() {
     controllerManager.policeHeli = ph;
   }
   const frame = (f) => {
+    // Keep the player's last valid state after graphics loss; simulation and GPU uploads cannot recover this context.
+    if (renderer._isDeviceLost) return;
     profAt = performance.now();
     prof.cur.clear();
     renderer.info.reset();
@@ -3609,6 +3637,12 @@ async function initApp() {
       split.drawn ? split.second.cm.activeMode : null
     );
     mark('player & traffic');
+    carDamage.flushDestroyed();
+    carDamage.tick();
+    if (carDamage.saveFailed && !damageSaveWarning) {
+      damageSaveWarning = true;
+      showNotice('Car damage could not be saved. Browser storage may be full or disabled.', 6);
+    } else if (!carDamage.saveFailed) damageSaveWarning = false;
     highwayTraffic.update(dt, cameraSystem.camera, controllerManager.getActiveEntity(), controllerManager.activeMode);
     arterialTraffic.update(dt, cameraSystem.camera, controllerManager.getActiveEntity());
     mark('highway');
@@ -3808,6 +3842,10 @@ async function initApp() {
     } else renderPipeline.render();
     gpuTime.end();
     mark('render');
+    carHealthUI.update(split.drawn ? [
+      { index: 0, camera: cameraSystem.camera, cm: controllerManager },
+      { index: 1, camera: split.second.camera, cm: split.second.cm }
+    ] : [{ index: 0, camera: cameraSystem.camera, cm: controllerManager }], renderer.domElement.getBoundingClientRect());
     prof.n++;
     prof.draws += renderer.info.render.drawCalls;
     prof.tris += renderer.info.render.triangles;
@@ -4026,7 +4064,7 @@ async function initApp() {
     // What this run made that no part keeps goes with it: the map and the camera system are made afresh by the next.
     // (the sound too: the next run makes its own, and this one's left playing would layer under it, frozen, a voice
     // more each run, until the browser runs out and the sound cuts out)
-    dispose() { stopFilling?.(); audioSystem.dispose(); golf.dispose(); fishing.dispose(); groundShade.group.removeFromParent(); groundShade.dispose(); split.second?.dispose(); split.view?.dispose(); document.body.classList.remove('split');
+    dispose() { savePlayerState(); carHealthUI.dispose(); stopFilling?.(); audioSystem.dispose(); golf.dispose(); fishing.dispose(); groundShade.group.removeFromParent(); groundShade.dispose(); split.second?.dispose(); split.view?.dispose(); document.body.classList.remove('split');
       cameraSystem.release(); mapSystem.release(); renderPipeline.dispose(); colorGrade.dispose(); ssrPass?.dispose(); aoPass?.dispose(); scenePass.dispose(); } });
   container.appendChild(renderer.domElement);
 }

@@ -45,16 +45,17 @@ import { decoOf, createCarDecor } from './holidays.js';
 import { rackOf, bikeHexOf, createCarBikes } from './car-bikes.js';
 import { TRACTOR, TRAILERS, PICKUP_HITCH, towStep, towStraight, createRigDrawer, paintFor, rgbOf, ROLLBACK, rollbackTop } from './trailers.js';
 import { findMidblockCrossings, pressMid, midState, jayCrossing, dropJays } from './midblock-crossings.js';
+import { carDamage } from './car-state.js';
 
 // Cars and buses follow the road graph, obey signals, yield at crossings and react to collisions.
 // Vehicles replenish around the player; pedestrian-system.js manages the nearby walking population.
 
 // Ann Arbor: a quiet college town, not Manhattan; fewer on a phone (device-tier.js)
-const NUM_CARS = Math.round(70 * TIER.traffic);
+const NUM_CARS = 70; // Logical fleet IDs stay fixed when the quality tier changes.
 // Lamp: the cars kept for the freeways (US-23, I-94, M-14), out only on one near the player, so a freeway is busy
 // without taking the town's cars off its streets (fewer on a phone, the Xbox or the slow tier); beyond the near cars'
 // reach the far fleet fills it (createHighwayTraffic, freewayLanes)
-const NUM_FREEWAY = Math.round(28 * TIER.traffic);
+const NUM_FREEWAY = 28;
 // Lamp: and one more car slot, outside traffic's share: the cruiser watching a safety corridor's speed (speedTrap),
 // then the freeway's
 // Lamp: and three more, kept off the road for the police when they want more cruisers after the player than are out
@@ -183,6 +184,8 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
   const group = new THREE.Group();
   group.name = 'TrafficAndPedestrians';
   let collisionListener = null;
+  const collisionListeners = new Set();
+  function addCollisionListener(fn) { collisionListeners.add(fn); return () => collisionListeners.delete(fn); }
   const collisionEvent = { a: null, b: null, kind: 'vehicle', x: 0, y: 0, z: 0, nx: 0, ny: 0, nz: 0, speed: 0 };
 
   let playerStruck = null;
@@ -201,17 +204,19 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
 
   // Synchronous notification: listeners must copy any fields they retain. Normal points from b toward a.
   function reportCollision(a, b, x, y, z, nx, nz, speed) {
+    carDamage.hit({ a, b, speed });
     if (player.entity && (a === player.entity || b === player.entity)) {
       const other = a === player.entity ? b : a;
       // hitting a cruiser itself, at any speed worth the name, brings that very car after them
       if (other?.cruiser && speed > 1.5) { if (!other.chase) rammedCop = other; offence('cop', null, 0, true); }
       else if (speed > 6 && player.mode === 'car' && Math.hypot(player.vx, player.vz) > 5) offence('crash'); // (not just run into)
     }
-    if (!collisionListener || speed <= 0.5) return;
+    if (speed <= 0.5) return;
     collisionEvent.a = a; collisionEvent.b = b;
     collisionEvent.x = x; collisionEvent.y = y; collisionEvent.z = z;
     collisionEvent.nx = nx; collisionEvent.nz = nz; collisionEvent.speed = speed;
-    collisionListener(collisionEvent);
+    collisionListener?.(collisionEvent);
+    for (const listener of collisionListeners) listener(collisionEvent);
   }
 
   const dummy = new THREE.Object3D();
@@ -398,6 +403,9 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
       rack: isPolice || ambulance || moto || curb ? 0 : rackOf(bodyType, (i * 0.414214 + 0.11) % 1), bikeHex: bikeHexOf((i * 0.7548 + 0.2) % 1), bike: true });
     if (isPolice && (style & 7) === 6) car.engine = 'electric';
     if (curb) car.curbSpeed = MOTO_SPECS[bodyType].curbSpeed * (0.85 + (i % 7) * 0.05);
+    const carId = reserve ? `traffic:reserve:${i - NUM_CARS - 1 - NUM_FREEWAY}` : trap ? 'traffic:trap:0'
+      : freewayCar ? `traffic:freeway:${i - NUM_CARS - 1}` : `traffic:street:${i}`;
+    carDamage.bind(car, carId, bodyType, removeCar);
     cars.push(car);
   }
   // Lamp: and the bikes out on the Border to Border Trail (b2b-riders.js): bicycles and every fourth an e-bike, riders
@@ -418,7 +426,7 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
   // Lamp: which cars are out at the hour (setTrafficShare): the cruisers and the ambulance always, the rest in a fixed
   // shuffled order, so the kinds keep their shares as the streets empty
   {
-    const key = new Map(cars.map((c) => [c, c.cruiser || c.ambulance ? -1 : Math.random()]));
+    const key = new Map(cars.map((c, i) => [c, c.cruiser || c.ambulance ? -1 : (i * 0.61803398875) % 1]));
     const order = cars.filter((c) => !c.trap && !c.reserve && !c.onTrail && !c.freewayCar).sort((a, b) => key.get(a) - key.get(b));
     order.forEach((c, k) => { c.rank = k; });
     cars.filter((c) => c.freewayCar).sort((a, b) => key.get(a) - key.get(b)).forEach((c, k) => { c.fwRank = k; });
@@ -2569,6 +2577,7 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
   }
 
   function place(v, e, lane, s) {
+    if (!carDamage.sourceAvailable(v.carId)) return false;
     v.edge = e;
     v.lane = lane;
     v.s = s;
@@ -2602,6 +2611,7 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
 
   // Put v in a free lane around the focus. Normal replenishment protects the near view; teleports can fill it.
   function spawnVehicle(v, rMin, rMax, protectView) {
+    if (!carDamage.sourceAvailable(v.carId)) return false;
     if (v.riderOff) remount(v);
     for (let attempt = 0; attempt < 12; attempt++) {
       // Lamp: a third of new cars go on a freeway nearby: its few long links would otherwise get few of them
@@ -3419,6 +3429,7 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
     if (kind === 'crash' || kind === 'pedestrian') scene0 = { x: player.x, z: player.z, hurt: kind === 'pedestrian' || !!scene0?.hurt };
   }
   function trapPlace(v, c) {
+    if (!carDamage.sourceAvailable(v.carId)) return false;
     // a road of the corridor running the way the player is headed, about 350 m on ahead of them (nearer the corridor's
     // own watching spot where it has one, Packard's at Platt)
     const sp = Math.hypot(player.vx, player.vz) || 1, hx = player.vx / sp, hz = player.vz / sp;
@@ -3462,7 +3473,7 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
   }
   // a cruiser joins the pursuit, lights and siren on, as fast as it takes
   function joinPursuit(v) {
-    if (v.chase) return;
+    if (v.chase || !v.edge || !carDamage.sourceAvailable(v.carId)) return;
     v.parked = false;
     v.chase = true;
     v.isPolice = true;
@@ -3496,6 +3507,7 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
   }
   // a cruiser put on a road behind the player, 90-220 m back and going their way, out of sight where it can be
   function placeBehind(v) {
+    if (!carDamage.sourceAvailable(v.carId)) return false;
     // (the way they're going; standing still, the way they face)
     const sp = Math.hypot(player.vx, player.vz), hx = sp > 2 ? player.vx / sp : player.fx ?? 0, hz = sp > 2 ? player.vz / sp : player.fz ?? 1;
     let best = null, bestD = Infinity, bestS = 0, bestLane = 0;
@@ -3873,7 +3885,7 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
   // at the curb nearby, else one farther off sent up the road behind them out of sight
   let dispatchFailedAt = null;
   function dispatch() {
-    const free = (c) => c.cruiser && !c.trap && c.edge && !c.chase && !c.parked && !c.conn && !c.homing;
+    const free = (c) => carDamage.sourceAvailable(c.carId) && c.cruiser && !c.trap && c.edge && !c.chase && !c.parked && !c.conn && !c.homing;
     let best = rammedCop && free(rammedCop) ? rammedCop : null;
     rammedCop = null;
     let bestD = 150;
@@ -3894,7 +3906,7 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
     }
     // (none out on patrol to send: one of the reserve)
     if (!best) {
-      const r = cars.find((c) => c.reserve && !c.edge);
+      const r = cars.find((c) => c.reserve && !c.edge && carDamage.sourceAvailable(c.carId));
       if (r && placeBehind(r)) best = r;
     }
     if (!best) {
@@ -4107,6 +4119,7 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
   }
 
   function speedTrap(v, dt) {
+    if (!carDamage.sourceAvailable(v.carId)) return;
     corridors ??= corridorsOf(network);
     if (!corridors.length) return;
     const inCar = player.active && player.mode === 'car';
@@ -4178,11 +4191,11 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
 
   let spawnTick = 0;
   // Lamp: how many of traffic's cars are out at the hour shown (main.js, from town-clock.js trafficShare)
-  let carTarget = NUM_CARS, freewayTarget = NUM_FREEWAY;
+  let carTarget = Math.round(NUM_CARS * TIER.traffic), freewayTarget = Math.round(NUM_FREEWAY * TIER.traffic);
   function setTrafficShare(share) {
-    const n = Math.max(4, Math.round(NUM_CARS * Math.max(0, Math.min(1, share))));
+    const n = Math.max(4, Math.round(NUM_CARS * TIER.traffic * Math.max(0, Math.min(1, share))));
     // (Lamp: and the freeway's, a little busier than town at the same hour: the through traffic and the commuters)
-    const f = Math.round(NUM_FREEWAY * Math.max(0.15, Math.min(1, share * 1.1)));
+    const f = Math.round(NUM_FREEWAY * TIER.traffic * Math.max(0.15, Math.min(1, share * 1.1)));
     if (n !== carTarget || f !== freewayTarget) log(`[traffic] ${n} of ${NUM_CARS} cars out for the hour, and ${f} of ${NUM_FREEWAY} on the freeways`);
     carTarget = n;
     freewayTarget = f;
@@ -4204,7 +4217,7 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
   function sensePlayer(rec, entity, mode, aboard) {
     rec.mode = mode;
     let up = Infinity;
-    if (entity && mode !== 'helicopter' && !aboard) {
+    if (entity && !carDamage.dead(entity) && mode !== 'helicopter' && !aboard) {
       const x = entity.position.x, y = entity.position.y, z = entity.position.z, raw = groundHeight(x, z);
       const on = groundQuery && mode !== 'kayak' && y > raw ? groundQuery(x, z, y) : raw;
       up = Math.abs(y - (Number.isFinite(on) ? Math.max(raw, on) : raw));
@@ -4302,6 +4315,7 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
     for (let scanned = 0; scanned < vehicles.length && budget > 0; scanned++) {
       const v = vehicles[vehicleCursor];
       vehicleCursor = (vehicleCursor + 1) % vehicles.length;
+      if (!carDamage.sourceAvailable(v.carId)) { removeCar(v); continue; }
       if (v.bus || v.held || v.trap || v.reserve || v.onTrail || v.chase) continue; // (the cruiser after the player stays) (TheRide's buses come by the timetable: scheduleBuses; a taken car: takeCar)
       // Lamp: more cars than the hour has out (setTrafficShare): one out of sight goes home, and none comes in for it
       if (v.freewayCar ? v.fwRank >= freewayTarget : v.rank >= carTarget) {
@@ -4409,6 +4423,7 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
       for (const v of vehicles) if (v.edge) collideWithPlayer(v, player2);
     }
     collideTraffic();
+    carDamage.flushDestroyed(); // Remove before filling any body/wheel/light instances.
     riderCrowd.begin();
     rigDrawer.begin();
     decor.begin();
@@ -4615,15 +4630,24 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
   function releaseTaken() {
     for (let i = held.length - 1; i >= 0; i--) {
       const h = held[i], now = h.wears?.();
-      if (now && now.kind === h.kind && now.hex === h.hex && (now.style ?? 0) === (h.style ?? 0)) continue;
+      if (h.v.carId ? now?.carId === h.v.carId : now && now.kind === h.kind && now.hex === h.hex && (now.style ?? 0) === (h.style ?? 0)) continue;
       h.v.held = false;
       held.splice(i, 1);
     }
   }
-  function takeCar(x, z, reach, wears = null) {
+  function removeCar(v) {
+    v.edge = null; v.conn = null; v.trail = null; v.commit = null; v.ride = null;
+    v.speed = v.vx = v.vz = v.yawVel = 0;
+    v.chase = v.isPolice = v.homing = false;
+    for (let i = pursuit.units.length - 1; i >= 0; i--) if (pursuit.units[i] === v) pursuit.units.splice(i, 1);
+    for (let i = held.length - 1; i >= 0; i--) if (held[i].v === v) held.splice(i, 1);
+    if (rammedCop === v) rammedCop = null;
+    if (v.trap) trapEnd(v);
+  }
+  function takeCar(x, z, reach, wears = null, chosen = null) {
     let best = null, bestD = reach;
     for (const v of cars) {
-      if (!v.edge) continue;
+      if (!v.edge || carDamage.dead(v) || (chosen && v !== chosen)) continue;
       const d = Math.hypot(v.x - x, v.z - z);
       if (d < bestD) { bestD = d; best = v; }
     }
@@ -4631,6 +4655,7 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
     const v = best;
     v.ride = null;
     const taken = {
+      carId: v.carId,
       kind: v.bodyType, hex: takeColor.setRGB(v.paint[0], v.paint[1], v.paint[2]).getHex(), style: v.style, deco: v.deco || 0,
       ...(v.rack ? { rack: v.rack, bikeHex: v.bikeHex, bike: v.bike } : {}),
       x: v.x, z: v.z, yaw: v.yaw + (v.yawOffset || 0), speed: v.speed, distance: bestD
@@ -4642,6 +4667,7 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
     v.trail = null;
     v.commit = null;
     v.speed = 0;
+    if (v.carId) carDamage.claim(v.carId, 'taken', taken);
     if (wears) { v.held = true; held.push({ v, wears, kind: taken.kind, hex: taken.hex, style: taken.style }); }
     return taken;
   }
@@ -4658,6 +4684,7 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
     group,
     update,
     setCollisionListener,
+    addCollisionListener,
     setHardHitListener,
     setBoatOffListener,
     takeCar,

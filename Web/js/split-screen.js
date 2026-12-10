@@ -8,6 +8,7 @@ import { createPostProcessing } from './post-processing.js';
 import { ThirdPersonControllerManager } from './controllers.js';
 import { CameraSystem, CAMERA_PRESETS } from './cameras.js';
 import { GamepadControls } from './gamepad-controls.js';
+import { carDamage } from './car-state.js';
 
 const MODES = ['person', 'car', 'cyclist', 'helicopter', 'kayak'];
 const FOLLOW = CAMERA_PRESETS.filter((p) => p.category === 'follow').map((p) => p.id);
@@ -17,13 +18,14 @@ const P2_CAR = { kind: 'sports', hex: 0x00274c, style: 0, nos: true };
 // The second player, built when split screen first starts: each of their ways of getting around beside the first
 // player's, or where a kept split screen had them. `share` is what the city gives a player's controls to run into.
 function createSecondPlayer({ scene, colliders, share, beside, map = null, kept = null }) {
-  const cm = new ThirdPersonControllerManager(scene, colliders);
+  const cm = new ThirdPersonControllerManager(scene, colliders, '2');
   Object.assign(cm, share);
   // the keyboard and the touch screen are the first player's: this one hears only its own controller
   cm._blendInput = (action) => { cm.keys[action] = cm._gamepadKeys[action] || false; };
   // (and its car's pops and its bike's wheelies are felt in their controller: the second, lamp-game.js rumble)
   cm.padIndex = 1;
-  cm.restyleCar(P2_CAR);
+  const id = carDamage.playerId('2') || 'starter:2';
+  cm.restyleCar({ ...(carDamage.entry(id)?.look || P2_CAR), carId: id });
   // no lamps that light the street: a light more in the scene would build every material's shader again
   const lamps = [...(cm.entities.car.headLights || [])];
   for (const e of Object.values(cm.entities)) e.mesh?.traverse((o) => { if (o.isLight) lamps.push(o); });
@@ -31,6 +33,7 @@ function createSecondPlayer({ scene, colliders, share, beside, map = null, kept 
 
   for (const mode of MODES) {
     if (!cm.entities[mode]) continue;
+    if (carDamage.dead(cm.entities[mode])) continue;
     cm.setMode(mode);
     const p = kept?.entities?.[mode];
     if (p && [p.x, p.y, p.z, p.heading].every(Number.isFinite)) {
@@ -50,9 +53,11 @@ function createSecondPlayer({ scene, colliders, share, beside, map = null, kept 
     const rx = -Math.cos(e.heading), rz = Math.sin(e.heading);
     cm.teleportActiveTo(e.position.x + rx * gap, e.position.z + rz * gap, e.heading, e.position.y);
   }
-  const mode = MODES.includes(kept?.mode) ? kept.mode : beside.activeMode;
+  const wantedMode = MODES.includes(kept?.mode) ? kept.mode : beside.activeMode;
+  const mode = wantedMode === 'car' && carDamage.dead(cm.entities.car) ? 'person' : wantedMode;
   cm.setMode(mode);
   if (mode !== 'person') { cm.entities.person.riding = mode; cm.entities[mode].leftEmpty = false; }
+  cm.restoreCarHealth();
 
   // its camera: one of the follow cameras, dragged only with the right stick (there's no mouse for this half)
   const camera = CameraSystem.makeCamera();
@@ -62,6 +67,7 @@ function createSecondPlayer({ scene, colliders, share, beside, map = null, kept 
 
   let pad = null;
   function travelBy(next) {
+    if (next === 'car' && carDamage.dead(cm.entities.car)) return;
     if (!cm.entities[next] || next === cm.activeMode) return;
     const was = cm.activeMode, here = cm.getActiveEntity(), there = cm.entities[next];
     // out of a car on the move or the helicopter in the air: on foot as the get-out button does it (thrown out, or a
@@ -87,9 +93,25 @@ function createSecondPlayer({ scene, colliders, share, beside, map = null, kept 
     const p = cm.entities.person;
     if (cm.activeMode === 'person' && p.sitting) { cm.standUp(); return; }
     if (cm.activeMode === 'person' && p.swing) { cm.leaveSwing(); return; }
-    const choice = cm.enterOrExit();
+    const choice = cm.enterOrExit(cm.parkedCars, share.traffic);
     if (choice?.swing) { cm.boardSwing(choice.swing); return; }
     if (!choice || choice.sit) return;
+    if (choice.parked || choice.moving) {
+      const taken = choice.moving ? share.traffic.takeCar(p.position.x, p.position.z, 5, () => cm.carLook) : null;
+      if (choice.moving && !taken) return;
+      const drop = carDamage.dead(cm.entities.car) ? null : cm.savedCarLook();
+      const got = cm.parkedCars.take(choice.parked || null, drop);
+      if (got?.collider) share.addCarColliders?.([got.collider]);
+      const look = taken || got?.look, at = taken || choice.parked;
+      if (!look) return;
+      cm.restyleCar(look);
+      cm.stopCar();
+      const c = cm.entities.car;
+      c.position.set(at.x, cm.getGroundHeight(at.x, at.z, 'car', -Infinity) + (at.y || 0), at.z);
+      c.heading = at.yaw; c.prevX = at.x; c.prevZ = at.z;
+      c.mesh.position.copy(c.position); c.mesh.rotation.y = c.heading;
+      carDamage.player('2', c, cm.savedCarLook());
+    }
     cm.setMode(choice.mode);
     if (choice.jump) cm.bailOut(choice.jump);
     pad.reset();
@@ -225,6 +247,8 @@ function createSecondPlayer({ scene, colliders, share, beside, map = null, kept 
     },
     // Taken out of the city: its meshes, its camera and its speedometer
     dispose() {
+      carDamage.player('2', cm.entities.car, cm.savedCarLook());
+      carDamage.flushSave();
       cs.release();
       for (const e of Object.values(cm.entities)) { e.mesh?.removeFromParent(); e.helmet?.removeFromParent(); e.earbuds?.removeFromParent(); }
       dropRadar();
