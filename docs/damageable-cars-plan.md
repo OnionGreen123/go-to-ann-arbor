@@ -1,6 +1,6 @@
 # Damageable cars implementation plan
 
-Status: proposed implementation; this document does not implement the feature.
+Status: implemented. See [damageable-cars.md](damageable-cars.md) for current behavior and verification commands. The design below records the scope and implementation decisions.
 
 ## Goal and scope
 
@@ -14,7 +14,7 @@ Buses, semis, construction and airport machinery, motorcycles, bicycles, boats, 
 
 ### Gameplay defaults
 
-- Start each eligible car at 100 HP; no automatic healing or repair mechanic.
+- Start ordinary cars at 100 HP, police at 3×, and pickups/electric trucks at 2×. A car's first player entry multiplies its current and maximum HP by 10 once, preserving its damage percentage and keeping the bonus across transfers/reloads. No automatic healing or repair mechanic.
 - Use relative closing speed along the collision normal, measured before the collision response. Faster impacts cause more damage. Start with a small tunable threshold and a simple capped damage curve; tune through play rather than changing the existing physics.
 - Apply damage to both eligible cars in a car-to-car impact. A car hitting a solid object takes damage itself. Include NPC-to-NPC collisions and parked-car chain reactions, not only the player's first contact.
 - Suppress duplicate reports and repeated damage while the same pair stays in contact. A separated pair can produce a new impact. Use a contact episode plus a short cooldown, rather than a per-frame HP subtraction.

@@ -25,7 +25,8 @@ function createSecondPlayer({ scene, colliders, share, beside, map = null, kept 
   // (and its car's pops and its bike's wheelies are felt in their controller: the second, lamp-game.js rumble)
   cm.padIndex = 1;
   const id = carDamage.playerId('2') || 'starter:2';
-  cm.restyleCar({ ...(carDamage.entry(id)?.look || P2_CAR), carId: id });
+  const savedLook = carDamage.entry(id)?.look;
+  cm.restyleCar({ ...(savedLook || P2_CAR), carId: id }, { preparing: true });
   // no lamps that light the street: a light more in the scene would build every material's shader again
   const lamps = [...(cm.entities.car.headLights || [])];
   for (const e of Object.values(cm.entities)) e.mesh?.traverse((o) => { if (o.isLight) lamps.push(o); });
@@ -34,8 +35,10 @@ function createSecondPlayer({ scene, colliders, share, beside, map = null, kept 
   for (const mode of MODES) {
     if (!cm.entities[mode]) continue;
     if (carDamage.dead(cm.entities[mode])) continue;
-    cm.setMode(mode);
-    const p = kept?.entities?.[mode];
+    cm.setMode(mode, { preparing: true });
+    const p = mode === 'car' && savedLook && [savedLook.x, savedLook.y, savedLook.z, savedLook.yaw].every(Number.isFinite)
+      ? { x: savedLook.x, y: cm.getGroundHeight(savedLook.x, savedLook.z, 'car', -Infinity) + savedLook.y, z: savedLook.z, heading: savedLook.yaw }
+      : kept?.entities?.[mode];
     if (p && [p.x, p.y, p.z, p.heading].every(Number.isFinite)) {
       // back where it was kept: the others (the person beside their car, or in it) don't push it aside as they would
       // a teleport's arrival

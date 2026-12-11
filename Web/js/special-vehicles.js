@@ -649,6 +649,10 @@ function poseLifted(c, t, cm, dt) {
   }
   t.lastYaw = t.tr.yaw;
   t.body.heading = yaw;
+  t.entity.position.copy(t.mesh.position);
+  t.entity.heading = yaw;
+  t.body.vx = t.vx || 0; t.body.vz = t.vz || 0;
+  t.body.angularVel = t.w || 0;
   // its other wheels roll, forward or back as it's pulled or pushed (as the player's own do: controllers.js)
   const step = (t.tr.ax - (t.px ?? t.tr.ax)) * ys + (t.tr.az - (t.pz ?? t.tr.az)) * yc;
   t.spin = ((t.spin || 0) + step / 0.33) % (Math.PI * 2);
@@ -927,7 +931,7 @@ async function buildSpecialVehicles(group, nearTrack = null, solids = [], avoid 
     take(v) {
       if (carDamage.dead(v)) return null;
       if (v.kind === 'rollback') return this.rigs.takeRollback(v.r);
-      if (held && held !== v && held.gone && held.home) stand(held, ...held.home);
+      if (held && held !== v && held.gone && held.home && carDamage.sourceAvailable(held.carId)) stand(held, ...held.home);
       held = v;
       hide(v);
       if (v.carId) carDamage.claim(v.carId, 'taken', v);
@@ -937,8 +941,8 @@ async function buildSpecialVehicles(group, nearTrack = null, solids = [], avoid 
     leave(look, x, z, yaw) {
       if (carDamage.dead(look.carId)) return [];
       if (look.kind === 'rollback') return this.rigs?.leaveRollback(look, x, z, yaw) || [];
-      let v = look.carId ? parked.find((o) => o.carId === look.carId) : held?.kind === look.kind ? held : parked.find((o) => o.gone && o.kind === look.kind && o.hex === look.hex)
-        || parked.find((o) => o.gone && o.kind === look.kind);
+      let v = look.carId ? parked.find((o) => o.carId === look.carId) : held?.kind === look.kind ? held :
+        parked.find((o) => o.gone && o.kind === look.kind && o.hex === look.hex) || parked.find((o) => o.gone && o.kind === look.kind);
       held = null;
       if (v) {
         if (v.hex !== look.hex && look.hex != null) {
@@ -1007,6 +1011,7 @@ function liftAction(c, cm) {
 }
 // lift it: taken from the parked cars, made the player's to tow (its body built as the player's car is), swung in
 function liftCar(c, cm, act) {
+  if (c.lifted || act.p.gone || carDamage.dead(act.p)) return;
   const p = act.p, look = { carId: p.carId, kind: p.kind, hex: p.hex, style: p.style ?? 0 };
   const root = new THREE.Group();
   const entity = cm.createCarEntity(look, root, null);
@@ -1025,13 +1030,20 @@ function liftCar(c, cm, act) {
   // (its box to traffic, which stops short of it: main.js stillBodies)
   const body = { position: root.position, heading: yaw, boxW: p.halfW ?? 0.95, boxL: half };
   c.lifted = { look, mesh: root, entity, tr, L, overhang: half * 0.82, wheelR: 0.33, hx, hz, end: act.end, yaw, body, px: tr.ax, pz: tr.az, lastYaw: tr.yaw };
-  carDamage.bind(entity, p.carId, p.kind, () => { if (c.lifted?.entity === entity) { dropLifted(c.lifted); c.lifted = null; } });
+  carDamage.bind(entity, p.carId, p.kind, () => { if (c.lifted?.entity === entity) { dropLifted(c.lifted); c.lifted = null; } }, look);
   body.damageCar = entity;
-  carDamage.claim(p.carId, 'parked', { ...look, x: p.x, z: p.z, y: p.y, yaw: p.yaw });
   // (drawn where it stands from the first frame, not where it was made)
   root.position.set(hx - Math.sin(tr.yaw) * half * 0.82, p.g + (p.y || 0), hz - Math.cos(tr.yaw) * half * 0.82);
   poseLifted(c, c.lifted, cm, 0);
+  saveLiftedCar(c, cm);
   log(`[tow] lifted a ${p.kind} onto the wheel-lift`);
+}
+function saveLiftedCar(c, cm) {
+  const t = c.lifted;
+  if (!t || carDamage.dead(t.entity)) return;
+  const p = t.mesh.position;
+  carDamage.claim(t.look.carId, 'mounted', { ...t.look, x: p.x, z: p.z,
+    y: Math.max(0, cm.getGroundHeight(p.x, p.z, 'car', c.position.y + 1.5) - cm.getGroundHeight(p.x, p.z, 'car', -Infinity)), yaw: t.body.heading });
 }
 // set it down (or let it go, slung, `sling`): a parked car again where it is, rolling on at its speed
 function lowerCar(c, cm, sling = false) {
@@ -1085,5 +1097,5 @@ function dropLifted(t) {
 
 export {
   SPECIALS, SPECIAL_HANDLING, SPECIAL_REVERSE, createSpecialEntity, stepSpecial, buildSpecialVehicles,
-  liftAction, liftCar, lowerCar, liftStep, reseatLift, bladeShove, specialsToPrepare, plowGeo, wreckerGeo, buggyGeo, knobbyGeo
+  liftAction, liftCar, lowerCar, saveLiftedCar, liftStep, reseatLift, bladeShove, specialsToPrepare, plowGeo, wreckerGeo, buggyGeo, knobbyGeo
 };

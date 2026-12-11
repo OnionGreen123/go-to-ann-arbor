@@ -37,12 +37,13 @@ export function createCarHealthUI(damage) {
           position(entry.obj).project(view.camera);
           const onScreen = point.z > -1 && point.z < 1 && Math.abs(point.x) < 0.93 && Math.abs(point.y) < 0.9;
           if (!own && !onScreen) continue;
-          const b = bar(count++), hp = Math.ceil(damage.hp(entry.id));
+          const b = bar(count++), hp = Math.ceil(damage.hp(entry.id)), max = damage.maxHp(entry.id);
+          const fraction = Math.max(0, Math.min(1, hp / max));
           b.el.hidden = false;
           b.el.classList.toggle('car-health-own', own);
-          b.text.textContent = `${own ? 'Your car · ' : ''}${hp} / 100`;
-          b.fill.style.transform = `scaleX(${hp / 100})`;
-          b.fill.style.background = hp <= 25 ? '#ff6b6b' : hp <= 50 ? '#ffd166' : '#70e0a1';
+          b.text.textContent = `${own ? 'Your car · ' : ''}${hp} / ${max}`;
+          b.fill.style.transform = `scaleX(${fraction})`;
+          b.fill.style.background = fraction <= 0.25 ? '#ff6b6b' : fraction <= 0.5 ? '#ffd166' : '#70e0a1';
           b.el.style.left = `${own ? left + width / 2 : left + (point.x + 1) * width / 2}px`;
           b.el.style.top = `${own ? rect.top + rect.height - 110 : rect.top + (1 - point.y) * rect.height / 2}px`;
           shown++;

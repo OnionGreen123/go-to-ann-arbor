@@ -726,9 +726,10 @@ class ThirdPersonControllerManager {
     for (const action of Object.keys(this.keys)) this.keys[action] = false;
   }
 
-  setMode(mode) {
+  setMode(mode, { preparing = false } = {}) {
     if (!this.entities[mode]) return;
     if (mode === 'car' && carDamage.dead(this.entities.car)) return;
+    if (mode === 'car' && !preparing) carDamage.entered(this.entities.car);
     const person = this.entities.person;
     if (person.onBus && mode !== 'person') this.getOffBus(this.traffic?.leaveBus());
     // On foot from inside something: out beside it
@@ -882,7 +883,7 @@ class ThirdPersonControllerManager {
     const margin = heli ? 6000 : 0;
     // Conservative body cylinders, including the taxi's corners, bicycle wheels and helicopter tail/rotor.
     const body = { person: [0.48, 1.9], car: [2.4, 1.9], cyclist: [1.0, 1.9], helicopter: [6.2, 3.2], kayak: [1.9, 1.2] };
-    const others = Object.values(this.entities).filter(e => e !== entity).map(e => ({
+    const others = Object.values(this.entities).filter(e => e !== entity && !carDamage.dead(e)).map(e => ({
       x: e.position.x, z: e.position.z, radius: body[e.type][0],
       bottom: e.position.y - (e.type === 'helicopter' ? 0.7 : 0), top: e.position.y + body[e.type][1]
     }));
@@ -1858,7 +1859,7 @@ class ThirdPersonControllerManager {
   }
 
   // The player's car becomes another (a parked car they got into): its body, paint and lights made again on the same root
-  restyleCar(look) {
+  restyleCar(look, { preparing = false } = {}) {
     const car = this.entities.car;
     if (look?.kind) look = { ...look, kind: kindNow(look.kind) }; // (a look saved under a kind's old name)
     if (!look || !(BODY_SPECS[look.kind] || MOTO_SPECS[look.kind] || MACHINES[look.kind] || SPECIALS[look.kind] || look.kind === 'semi')) return;
@@ -1884,7 +1885,8 @@ class ThirdPersonControllerManager {
     root.updateMatrixWorld(true);
     const id = isDamageableCar(look.kind) ? look.carId || carDamage.allocate() : null;
     this.carLook.carId = id;
-    carDamage.bind(car, id, look.kind, () => this.destroyCar());
+    carDamage.bind(car, id, look.kind, () => this.destroyCar(), look);
+    if (this.activeMode === 'car' && !preparing) carDamage.entered(car);
     carDamage.player(this.playerKey, car, this.savedCarLook());
     if (!carDamage.dead(car)) root.visible = true;
   }
@@ -1902,10 +1904,11 @@ class ThirdPersonControllerManager {
     if (saved) this.restyleCar({ ...saved.look, carId: id });
     else {
       this.carLook.carId = id;
-      carDamage.bind(this.entities.car, id, this.carLook.kind, () => this.destroyCar());
+      carDamage.bind(this.entities.car, id, this.carLook.kind, () => this.destroyCar(), this.carLook);
       carDamage.player(this.playerKey, this.entities.car, this.savedCarLook());
     }
     if (carDamage.dead(id)) this.destroyCar();
+    else if (this.activeMode === 'car') carDamage.entered(this.entities.car);
   }
 
   destroyCar() {
@@ -1922,7 +1925,7 @@ class ThirdPersonControllerManager {
     c.coasting = false; c.tumble = null; c.airborne = false; c.leftEmpty = true;
     c.siren = false; c.mesh.visible = false; c._farHidden = false;
     for (const lamp of c.headLights || []) lamp.intensity = 0;
-    if (c.trailer) { c.trailer.mesh?.removeFromParent(); c.trailer.group?.removeFromParent(); c.trailer = null; }
+    if (c.trailer) { this.dropTrailer(c); c.trailer = null; }
     if (c.lifted) { c.lifted.mesh?.removeFromParent(); c.lifted = null; }
   }
 
@@ -2671,9 +2674,44 @@ class ThirdPersonControllerManager {
   // tug left are the airport's, climbed or run into there: airport.js)
   meetOwnCar(pos, radius) {
     const c = this.entities.car, t = c.trailer;
-    if (this.activeMode === 'car') return;
+    if (this.activeMode === 'car' || carDamage.dead(c)) return;
     if (!GROUND_KINDS.has(c.machine)) this.outOfBox(pos, radius, c.position, c.heading, c.boxW ?? 0.86, c.boxL ?? 2.18, c.rig === 'semi' ? 3.6 : c.machine ? 2.6 : c.bike ? 1.1 : 1.4);
     if (t?.placed) this.outOfBox(pos, radius, t.body.position, t.yaw, t.spec.halfW, t.spec.halfL, t.spec.top - 0.15);
+  }
+  // The other local player's car, an unattended car, and cars on wheel-lifts
+  // have controller bodies rather than parked instances in the collision grid.
+  meetCars(pos, car) {
+    if (carDamage.dead(car)) return;
+    const A = this._localCarA ??= {}, B = this._localCarB ??= {}, hit = this._localCarHit ??= {};
+    for (const cm of this.carControllers || [this]) {
+      const owner = cm.entities.car;
+      for (const other of [owner, owner.lifted?.body]) {
+        if (!other || other === car || car === owner.trailer?.body || (owner === car && other === owner.lifted?.body) || carDamage.dead(other)) continue;
+        const at = other.position, reach = (car.boxL || 2.18) + (other.boxL || 2.18) + 2;
+        if (Math.abs(pos.x - at.x) > reach || Math.abs(pos.z - at.z) > reach || Math.abs(pos.y - at.y) > 2) continue;
+        const mounted = other === owner.lifted?.body;
+        const read = (out, e, p, fixed = false) => {
+          const h = e.heading || 0, sn = Math.sin(h), cs = Math.cos(h);
+          Object.assign(out, { x: p.x, z: p.z, sin: sn, cos: cs, halfW: e.boxW || 0.86, halfL: e.boxL || 2.18,
+            mass: fixed ? 0 : e.mass || e.drive?.mass || 1700, vx: sn * (e.speed || 0) + (e.vx || 0),
+            vz: cs * (e.speed || 0) + (e.vz || 0), angularVel: e.angularVel || 0 });
+        };
+        read(A, car, pos); read(B, other, at, mounted);
+        if (!vehicleContact(A, B, hit)) continue;
+        const speed = resolveVehicleContact(A, B, hit), share = mounted ? 1 : B.mass / (A.mass + B.mass);
+        pos.x += hit.nx * hit.depth * share; pos.z += hit.nz * hit.depth * share;
+        if (!mounted) { at.x -= hit.nx * hit.depth * (1 - share); at.z -= hit.nz * hit.depth * (1 - share); }
+        const write = (e, body) => {
+          e.speed = body.vx * body.sin + body.vz * body.cos;
+          e.vx = body.vx - body.sin * e.speed; e.vz = body.vz - body.cos * e.speed;
+          e.angularVel = body.angularVel;
+          e.mesh?.position.copy(e.position);
+        };
+        write(car, A);
+        if (!mounted) { write(other, B); if (cm.activeMode !== 'car') other.coasting = true; }
+        this.reportCollision(car, other, 'vehicle', hit.x, pos.y + 0.56, hit.z, hit.nx, 0, hit.nz, speed);
+      }
+    }
   }
   outOfBox(pos, radius, at, yaw, halfW, halfL, top) {
     const sn = Math.sin(yaw), cs = Math.cos(yaw), dx = pos.x - at.x, dz = pos.z - at.z;
@@ -2931,6 +2969,7 @@ class ThirdPersonControllerManager {
       }
     }
     if (mode === 'person' || mode === 'cyclist' || carEntity) this.meetBoats(pos, radius, carEntity, entity, mode);
+    if (carEntity) this.meetCars(pos, carEntity);
     if (mode === 'person' || mode === 'cyclist') this.meetOwnCar(pos, radius);
   }
 

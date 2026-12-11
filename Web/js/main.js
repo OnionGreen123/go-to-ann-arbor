@@ -95,7 +95,7 @@ import { buildRoundabouts } from './roundabouts.js';
 import { buildFreewayBarriers } from './freeway-barriers.js';
 import { buildBoatDocks } from './boat-docks.js';
 import { buildTruckRigs } from './trailers.js';
-import { buildSpecialVehicles, liftCar, lowerCar } from './special-vehicles.js';
+import { buildSpecialVehicles, liftCar, lowerCar, saveLiftedCar } from './special-vehicles.js';
 import { buildSkatePark } from './skate-park.js';
 import { buildParkingStructures } from './parking-structures.js';
 import { buildMtbTrails } from './mtb-trails.js';
@@ -118,7 +118,7 @@ import { VideoRecorder } from './recorder.js';
 import { createGroundShade } from './ground-shade.js';
 import { buildFarCity } from './far-city.js';
 import { createFarArterials } from './far-traffic.js';
-import { carDamage, isDamageableCar } from './car-state.js';
+import { carDamage } from './car-state.js';
 import { createCarHealthUI } from './car-health-ui.js';
 
 // the code and its data in (index.html says so on the loading screen when they don't come)
@@ -1026,6 +1026,7 @@ async function initApp() {
   allColliders.forEach((c, i) => { c._at = i; });
   const controllerManager = new ThirdPersonControllerManager(scene, allColliders);
   colliderManagers.push(controllerManager);
+  controllerManager.carControllers = colliderManagers;
   controllerManager.knockdowns = knockdowns;
   controllerManager.wireSparks = wireSparks;
   // a wall the car's driven hard into: its pieces thrown back out (wall-debris.js), and the crack of it, a wood wall
@@ -1143,7 +1144,7 @@ async function initApp() {
     const others = Object.values(cm.entities).filter((e) => e !== cm.entities[mode]);
     const ys = others.map((e) => e.position.y);
     for (const e of others) e.position.y = -1e6;
-    cm.setMode(mode);
+    cm.setMode(mode, { preparing: true });
     cm.teleportActiveTo(p.x, p.z, p.heading, p.y);
     others.forEach((e, i) => { e.position.y = ys[i]; });
   }
@@ -1151,14 +1152,19 @@ async function initApp() {
     // Kept with Lamp's save(), which the preview keeps to one play, so every preview starts in the same place.
     const saved = load('player');
     const savedCarId = carDamage.playerId('1');
-    if (saved && savedCarId && isDamageableCar(saved.carLook?.kind)) {
-      saved.carLook = { ...(carDamage.entry(savedCarId)?.look || saved.carLook), carId: savedCarId };
+    if (saved && savedCarId) {
+      const ownedLook = carDamage.entry(savedCarId)?.look;
+      saved.carLook = { ...(ownedLook || saved.carLook), carId: savedCarId };
+      if (ownedLook && [ownedLook.x, ownedLook.y, ownedLook.z, ownedLook.yaw].every(Number.isFinite)) {
+        saved.entities ||= {};
+        saved.entities.car = { x: ownedLook.x, y: groundHeight(ownedLook.x, ownedLook.z) + ownedLook.y, z: ownedLook.z, heading: ownedLook.yaw };
+      }
     }
     if (saved?.version !== 2) {
       // a first play: each of them waiting at its own start, the player in the car on Main St
       for (const [mode, s] of Object.entries(SCENIC_STARTS)) {
         if (!controllerManager.entities[mode]) continue;
-        controllerManager.setMode(mode);
+        controllerManager.setMode(mode, { preparing: true });
         if (s.atAirport != null) startInHelicopter(s); else controllerManager.teleportActiveTo(s.x, s.z, s.heading, s.above ? groundHeight(s.x, s.z) + s.above : null);
         // the kayak faces the cascades' channel, not the way the pond's water would turn it
         if (mode === 'kayak') { const k = controllerManager.entities.kayak; k.heading = s.heading; k.mesh.rotation.y = s.heading; }
@@ -1219,7 +1225,10 @@ async function initApp() {
   function savePlayerState() {
     try {
       parkedCars.saveCarLocations();
-      for (const cm of colliderManagers) carDamage.player(cm.playerKey, cm.entities.car, cm.savedCarLook());
+      for (const cm of colliderManagers) {
+        carDamage.player(cm.playerKey, cm.entities.car, cm.savedCarLook());
+        saveLiftedCar(cm.entities.car, cm);
+      }
       carDamage.flushSave();
       // one sitting down is kept where they stood to sit
       const entities = Object.fromEntries(Object.entries(controllerManager.entities).map(([mode, entity]) => [mode, entity.sitting || entity.swing ? {
@@ -2533,7 +2542,8 @@ async function initApp() {
     for (const b of lying) stillList.push(b);
     for (const c of parkedCars.loose?.(looseList) || []) {
       const o = c.collider.obb;
-      stillList.push({ damageCar: c, position: { x: o.cx, y: c.g + c.y, z: o.cz }, heading: c.yaw, boxW: c.halfW, boxL: c.halfL });
+      stillList.push({ damageCar: c, position: { x: o.cx, y: c.g + c.y, z: o.cz }, heading: c.yaw,
+        vx: c.vx, vz: c.vz, angularVel: c.w, boxW: c.halfW, boxL: c.halfL });
     }
     return stillList;
   }
@@ -3432,7 +3442,7 @@ async function initApp() {
     if (split.second) return;
     const cm = controllerManager;
     split.second = createSecondPlayer({ scene, colliders: allColliders, beside: cm, map: mapSystem, kept: split.kept,
-      share: { traffic: trafficSystem, addCarColliders: addColliders, knockdowns: cm.knockdowns, wireSparks: cm.wireSparks, parkedCars: cm.parkedCars, railways: cm.railways, potholes: cm.potholes, parking: cm.parking,
+      share: { carControllers: colliderManagers, traffic: trafficSystem, addCarColliders: addColliders, knockdowns: cm.knockdowns, wireSparks: cm.wireSparks, parkedCars: cm.parkedCars, railways: cm.railways, potholes: cm.potholes, parking: cm.parking,
         playTop: cm.playTop, swings: cm.swings, skatePark: cm.skatePark, bleachers: cm.bleachers, mtbTrails: cm.mtbTrails, bikeRoutes: cm.bikeRoutes, pools: cm.pools, riverScale: cm.riverScale,
         // the humps' jolts and the road work's dirt pile to drive up (its machines are the first player's to take)
         speedHumps: cm.speedHumps, roadWork: { pileTop: (x, z) => roadWork.pileTop(x, z), nearestMachine: () => null },
@@ -3442,6 +3452,7 @@ async function initApp() {
         wallDebris: cm.wallDebris, onWallSmash: cm.onWallSmash } });
     // the boxes that come and go as the city streams are patched into their cells too (addColliders)
     colliderManagers.push(split.second.cm);
+    audioSystem.collisionUnsubscribes.push(split.second.cm.addCollisionListener(audioSystem.onCollision));
     split.kept = null;
     dynamicRoots.push(...Object.values(split.second.cm.entities).flatMap((e) => [e.mesh, e.helmet]).filter(Boolean));
   }

@@ -211,7 +211,7 @@ function createPedestrianSystem(network, { player, player2 = null, nearEdges, ne
       steerAt: 0, // when it may next choose a side to pass on
       steerRoom: Infinity, // the room and speed limit its last look ahead found
       steerCap: Infinity,
-      index: i,
+      poolIndex: i, // route tracks have their own `index`, copied onto p below
       returning: false, // back on their feet after a knock-down, stepping back to their line
       diveStart: -Infinity,
       ragdoll: false, // flung limp by the player's car or bike (PersonRig.startRagdoll), until they get up
@@ -784,13 +784,13 @@ function createPedestrianSystem(network, { player, player2 = null, nearEdges, ne
   const gridCol = (x) => Math.floor((x - gridX0) / GRID);
   const gridRow = (z) => Math.floor((z - gridZ0) / GRID);
   function gridAdd(p) {
-    if (gridFrame[p.index] === frame) return;
-    gridFrame[p.index] = frame;
+    if (gridFrame[p.poolIndex] === frame) return;
+    gridFrame[p.poolIndex] = frame;
     const cx = gridCol(p.x), cz = gridRow(p.z);
     if (cx < 0 || cz < 0 || cx >= GRID_N || cz >= GRID_N) return;
     const c = cz * GRID_N + cx;
-    gridNext[p.index] = gridHead[c];
-    gridHead[c] = p.index;
+    gridNext[p.poolIndex] = gridHead[c];
+    gridHead[c] = p.poolIndex;
   }
   function rebuildGrid() {
     gridX0 = focusX - GRID_N * GRID * 0.5;
@@ -1232,7 +1232,7 @@ function createPedestrianSystem(network, { player, player2 = null, nearEdges, ne
     if (!avoiding && !dodging && !diving && vMax > 0 && !(p.node && curbProgress(p) <= KERB + 0.5)) {
       // (beyond 70 m, a third of them a frame, holding the room they found, less the ground covered since)
       const fdx = p.x - focusX, fdz = p.z - focusZ;
-      if (fdx * fdx + fdz * fdz < 4900 || (frame + p.index) % 3 === 0) {
+      if (fdx * fdx + fdz * fdz < 4900 || (frame + p.poolIndex) % 3 === 0) {
         steer(p, dt, ahead);
         p.steerRoom = steerRoom;
         p.steerCap = steerCap;

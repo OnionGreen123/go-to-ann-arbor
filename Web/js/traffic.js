@@ -909,10 +909,10 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
     still.length = 0;
     for (const b of stillSource) {
       const pos = b?.position;
-      if (!pos || b === playerEntity || b === player2.entity || Math.abs(pos.y - groundHeight(pos.x, pos.z)) > 2.6) continue;
+      if (!pos || carDamage.dead(b) || b === playerEntity || b === player2.entity || Math.abs(pos.y - groundHeight(pos.x, pos.z)) > 2.6) continue;
       if (Math.abs(pos.x - focusX) > VEHICLE_RADIUS || Math.abs(pos.z - focusZ) > VEHICLE_RADIUS) continue;
       const h = b.heading || 0;
-      still.push({ x: pos.x, z: pos.z, fx: Math.sin(h), fz: Math.cos(h), halfW: b.boxW ?? 0.86, halfL: b.boxL ?? 2.18 });
+      still.push({ entity: b, x: pos.x, z: pos.z, fx: Math.sin(h), fz: Math.cos(h), halfW: b.boxW ?? 0.86, halfL: b.boxL ?? 2.18 });
     }
     // player 2, on foot, on the bike or in their car: braked for, and nobody is brought in on top of them
     const p = player2;
@@ -2259,6 +2259,7 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
   const _rb = { x: 0, z: 0, yaw: 0, y: 0 }, _rbList = [_rb], rollbacksOut = [];
   function collideWithPlayer(v, player) {
     const pe = player.entity;
+    if (carDamage.dead(v) || carDamage.dead(pe)) return;
     const reach = v.half + player.halfL + player.halfW;
     const prevX = pe.prevX ?? pe.position.x, prevZ = pe.prevZ ?? pe.position.z;
     const dx = pe.position.x - prevX - v.x + v.prevX;
@@ -2528,7 +2529,7 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
     collisionStep++;
     impacted.length = 0;
     for (const v of vehicles) {
-      if (v.edge && !v.homing && (v.impactTime > 0 || Math.abs(v.yawVel) > 0.05 || v.vx * v.vx + v.vz * v.vz > 0.04)) {
+      if (v.edge && !carDamage.dead(v) && !v.homing && (v.impactTime > 0 || Math.abs(v.yawVel) > 0.05 || v.vx * v.vx + v.vz * v.vz > 0.04)) {
         v.contactStep = collisionStep;
         impacted.push(v);
       }
@@ -2536,7 +2537,8 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
     for (let i = 0; i < impacted.length; i++) {
       const v = impacted[i];
       for (const o of vehicles) {
-        if (o === v || !o.edge || o.homing || o.contactDone === collisionStep) continue;
+        if (carDamage.dead(v)) break;
+        if (o === v || !o.edge || carDamage.dead(o) || o.homing || o.contactDone === collisionStep) continue;
         const reach = v.half + o.half + 0.5;
         const dx = v.x - o.x, dz = v.z - o.z;
         if (Math.abs(dx) > reach + Math.abs(dx - v.prevX + o.prevX)
@@ -2563,6 +2565,39 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
         }
       }
       v.contactDone = collisionStep;
+    }
+  }
+
+  function collideStillCars() {
+    for (const v of vehicles) {
+      if (!v.edge || carDamage.dead(v)) continue;
+      for (const s of still) {
+        const e = s.entity;
+        if (!carDamage.idOf(e) || carDamage.dead(e)) continue;
+        const reach = v.half + s.halfL + s.halfW;
+        if (Math.abs(v.x - s.x) > reach || Math.abs(v.z - s.z) > reach || apart(e.position.y, v)) continue;
+        readTrafficBody(v, contactA);
+        // A mounted or parked body is held by its owning subsystem. Traffic
+        // takes the response; both logical cars still receive the impact.
+        const attached = !!e.damageCar;
+        Object.assign(contactB, { x: e.position.x, z: e.position.z, sin: s.fx, cos: s.fz,
+          halfW: s.halfW, halfL: s.halfL, mass: attached ? 0 : e.mass || e.drive?.mass || 1700,
+          vx: s.fx * (e.speed || 0) + (e.vx || 0), vz: s.fz * (e.speed || 0) + (e.vz || 0), angularVel: e.angularVel || 0 });
+        if (!vehicleContact(contactA, contactB, vehicleHit)) continue;
+        const hit = vehicleHit, speed = resolveVehicleContact(contactA, contactB, hit);
+        const share = attached ? 1 : contactB.mass / (contactA.mass + contactB.mass);
+        shove(v, hit.nx * hit.depth * share, hit.nz * hit.depth * share);
+        writeTrafficVelocity(v, contactA);
+        if (!attached) {
+          e.position.x -= hit.nx * hit.depth * (1 - share); e.position.z -= hit.nz * hit.depth * (1 - share);
+          e.speed = contactB.vx * s.fx + contactB.vz * s.fz;
+          e.vx = contactB.vx - s.fx * e.speed; e.vz = contactB.vz - s.fz * e.speed;
+          e.angularVel = contactB.angularVel; e.coasting = true;
+          e.mesh?.position.copy(e.position);
+        }
+        reportCollision(v, e, hit.x, e.position.y + 0.56, hit.z, hit.nx, hit.nz, speed);
+        if (carDamage.dead(v)) break;
+      }
     }
   }
 
@@ -4423,6 +4458,7 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
       for (const v of vehicles) if (v.edge) collideWithPlayer(v, player2);
     }
     collideTraffic();
+    collideStillCars();
     carDamage.flushDestroyed(); // Remove before filling any body/wheel/light instances.
     riderCrowd.begin();
     rigDrawer.begin();
@@ -4636,6 +4672,9 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
     }
   }
   function removeCar(v) {
+    for (const lane of v.edge?.occ || []) {
+      for (let i = lane.length - 1; i >= 0; i--) if (lane[i].v === v) lane.splice(i, 1);
+    }
     v.edge = null; v.conn = null; v.trail = null; v.commit = null; v.ride = null;
     v.speed = v.vx = v.vz = v.yawVel = 0;
     v.chase = v.isPolice = v.homing = false;
@@ -4674,7 +4713,7 @@ function createTrafficSystem(scene, sidewalks, obstacles, signalIntersections, c
   // The nearest traffic car's distance, to choose between it and what else is near
   function nearestCar(x, z, reach) {
     let bestD = Infinity;
-    for (const v of cars) if (v.edge) bestD = Math.min(bestD, Math.hypot(v.x - x, v.z - z));
+    for (const v of cars) if (v.edge && !carDamage.dead(v)) bestD = Math.min(bestD, Math.hypot(v.x - x, v.z - z));
     return bestD <= reach ? bestD : null;
   }
 

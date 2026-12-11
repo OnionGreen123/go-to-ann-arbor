@@ -1,4 +1,5 @@
 import * as THREE from 'three/webgpu';
+import { carDamage } from './car-state.js';
 import { attribute, float, mix, smoothstep, positionGeometry, normalWorld, vec3 } from 'three/tsl';
 import { mergeGeometries, toCreasedNormals } from 'three/addons/utils/BufferGeometryUtils.js';
 import { asset, log } from '../lamp-game.js';
@@ -1238,18 +1239,19 @@ async function buildTruckRigs(group, nearTrack = null, solids = [], keep = null)
       };
       let into = null, closing = 0;
       for (const v of vehicles) {
-        if (!v.chassisPivot) continue;
+        if (!v.chassisPivot || carDamage.dead(v)) continue;
         const c = Math.sign(l.v) * (l.v - (v.speed || 0) * Math.cos(v.heading - l.yaw));
         if (c >= 0.5 && meets(v.position.x, v.position.z, v.heading, v.boxW ?? 0.95, v.boxL ?? 2.3)) { into = v; closing = c; break; }
       }
       for (let i = 0; !into && i < traffic.length; i++) {
         const v = traffic[i];
-        if (!v.edge || Math.abs(v.x - fx) > 12 || Math.abs(v.z - fz) > 12) continue;
+        if (!v.edge || carDamage.dead(v) || Math.abs(v.x - fx) > 12 || Math.abs(v.z - fz) > 12) continue;
         const yaw = v.yaw + (v.yawOffset || 0), long = v.bodyType === 'semi' || v.bodyType === 'rollback' || v.bus;
         const c = Math.sign(l.v) * (l.v - (v.speed || 0) * Math.cos(yaw - l.yaw));
         if (c >= 0.5 && meets(v.x, v.z, yaw, long ? 1.3 : 0.95, long ? 5 : 2.3)) { into = v; closing = c; }
       }
       if (into) {
+        carDamage.hit({ a: into, b: l, speed: closing });
         // the knock of it, and what it hit pushed along by it (a car in traffic only brakes, as it does for a crash)
         hooks.hit?.(fx, groundHeight(fx, fz) + 0.7, fz, closing);
         if (into.chassisPivot) {
