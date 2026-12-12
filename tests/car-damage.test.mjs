@@ -215,6 +215,19 @@ test('ownership bookkeeping alone does not give a player entry bonus', () => {
   assert.equal(damage.hp(c), 1000);
 });
 
+test('re-entry reveals saved boosted health without healing it', () => {
+  const { damage, car, advance } = fixture({ version: 2, maxHp: { saved: 1000 }, hp: { saved: 620 } });
+  const c = car('saved');
+  damage.entered(c);
+  advance(4);
+  assert.equal(damage.recent.has(c.carId), false);
+  damage.entered(c);
+  assert.equal(damage.recent.get(c.carId).obj, c);
+  assert.equal(damage.recent.get(c.carId).until, 8);
+  assert.equal(damage.hp(c), 620);
+  assert.equal(damage.maxHp(c), 1000);
+});
+
 test('player, police and truck bonuses multiply and survive transfers and reloads', () => {
   const { damage } = fixture();
   const c = { style: 6 };

@@ -474,7 +474,19 @@ function buildParkedCars(group, nearTrack = null, decks = [], keepOut = null, ri
     };
     for (const [k, cars] of builtCells) {
       if (cellDist(k) < LET_GO) continue;
-      for (const c of cars) rolling.delete(c);
+      for (const c of cars) {
+        // Keep a moved contract target at its actual position as a relocated car.
+        // This retains one body, not the parking cell; its ID reserves its source.
+        if (!c.gone && !carDamage.dead(c) && carDamage.isWatched(c) && Math.hypot(c.x - c.home[0], c.z - c.home[1]) > 0.05) {
+          const set = sets.find((s) => s.kind === c.kind);
+          if (set && !set.left.includes(c)) set.left.push(c);
+          carDamage.claim(c.carId, 'parked', c);
+          continue;
+        }
+        c.unloaded = true;
+        carDamage.unbind(c);
+        rolling.delete(c);
+      }
       builtCells.delete(k);
       changed = true;
     }
@@ -612,6 +624,18 @@ function buildParkedCars(group, nearTrack = null, decks = [], keepOut = null, ri
       }
     }
     return best;
+  }
+
+  function contractEligible(c, x, z, { minDistance = 60, maxDistance = 300 } = {}) {
+    if (!c?.carId || c.gone || c.unloaded || !c.street || c.deck || Math.abs(c.y || 0) > 0.5 ||
+        !carDamage.sourceAvailable(c.carId) || carDamage.maxHp(c) >= 1000 || !c.set) return false;
+    const d = Math.hypot(c.x - x, c.z - z);
+    return d >= minDistance && d <= maxDistance;
+  }
+  function contractCandidates(x, z, rules) {
+    const candidates = [];
+    for (const set of sets) for (const c of set.cars) if (contractEligible(c, x, z, rules)) candidates.push(c);
+    return candidates.sort((a, b) => Math.hypot(a.x - x, a.z - z) - Math.hypot(b.x - x, b.z - z)).slice(0, 64);
   }
 
   // Cars shoved by a crash: each slides on its locked wheels (about 0.45 g: in park, not braked) and its spin dies down, knocks the parked cars
@@ -933,7 +957,7 @@ function buildParkedCars(group, nearTrack = null, decks = [], keepOut = null, ri
   }
 
   console.info(`[parked] ${spots.length} parked cars, ${spots.filter((s) => s.street).length} on the streets`);
-  return { group, colliders, update, step, wake, tumble, spill, dropDeco, dropBike, unsave, forget, saveCarLocations, restoreCars, count: spots.length, nearest, take, replay, reset, loose, history,
+  return { group, colliders, update, step, wake, tumble, spill, dropDeco, dropBike, unsave, forget, saveCarLocations, restoreCars, contractCandidates, contractEligible, count: spots.length, nearest, take, replay, reset, loose, history,
     set onColliders(fn) { onColliders = fn; }, set onCargo(fn) { onCargo = fn; }, set near(fn) { near = fn; } };
 }
 

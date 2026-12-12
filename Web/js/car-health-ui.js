@@ -41,7 +41,7 @@ export function createCarHealthUI(damage) {
           const fraction = Math.max(0, Math.min(1, hp / max));
           b.el.hidden = false;
           b.el.classList.toggle('car-health-own', own);
-          b.text.textContent = `${own ? 'Your car · ' : ''}${hp} / ${max}`;
+          b.text.textContent = `${own ? 'Your car · ' : ''}${hp} / ${max} HP${own && max >= 1000 ? ' · 10× boost' : ''}`;
           b.fill.style.transform = `scaleX(${fraction})`;
           b.fill.style.background = fraction <= 0.25 ? '#ff6b6b' : fraction <= 0.5 ? '#ffd166' : '#70e0a1';
           b.el.style.left = `${own ? left + width / 2 : left + (point.x + 1) * width / 2}px`;

@@ -22,7 +22,8 @@ class Handler(SimpleHTTPRequestHandler):
             handles = '''  window.__carTest = { controllerManager, trafficSystem, parkedCars,
     carDamage, cameraSystem, renderer, resetGame, savePlayerState, getInOrOut,
     selectMode, travelBy, joinSecondPlayer, split, specials, truckRigs, allColliders,
-    addColliders, dropColliderCells, groundHeight, carHealthUI };
+    addColliders, dropColliderCells, groundHeight, carHealthUI,
+    carContracts, carContractUI, mapSystem, teleportTo };
 '''
             data = source.replace(marker, handles + marker).encode('utf-8')
             self.send_response(200)

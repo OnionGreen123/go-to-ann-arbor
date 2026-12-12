@@ -709,6 +709,19 @@ function drawWaypoint(ctx, x, y, r) {
   ctx.fill();
 }
 
+function drawContractTarget(ctx, x, y, r, label = false) {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.fillStyle = '#ff7968'; ctx.strokeStyle = MAP.halo; ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.moveTo(0, -r); ctx.lineTo(r, 0); ctx.lineTo(0, r); ctx.lineTo(-r, 0); ctx.closePath(); ctx.fill(); ctx.stroke();
+  ctx.fillStyle = '#101822'; ctx.beginPath(); ctx.arc(0, 0, r * 0.27, 0, Math.PI * 2); ctx.fill();
+  if (label) {
+    ctx.font = `700 11px ${FONT}`; ctx.textAlign = 'center'; ctx.lineWidth = 3;
+    ctx.strokeText('Target', 0, -r - 5); ctx.fillStyle = '#ffd3c7'; ctx.fillText('Target', 0, -r - 5);
+  }
+  ctx.restore();
+}
+
 const overlaps = (boxes, b) => boxes.some((o) => b[0] < o[2] && b[2] > o[0] && b[1] < o[3] && b[3] > o[1]);
 
 class CityMapSystem {
@@ -1701,6 +1714,10 @@ class CityMapSystem {
       drawWaypoint(ctx, wx, wy, 4.5);
     }
 
+    if (this.contractTarget) drawContractTarget(ctx,
+      Math.max(-w / 2 + 9, Math.min(w / 2 - 9, toX(this.contractTarget.x))),
+      Math.max(-h / 2 + 9, Math.min(h / 2 - 9, toY(this.contractTarget.z))), 6);
+
     // Landmark blips
     for (const lm of LANDMARKS) {
       const lx = toX(lm.x);
@@ -1851,6 +1868,8 @@ class CityMapSystem {
       drawRoute(ctx, this.routeFor(this, ent.position.x, ent.position.z), toX, toY, 4);
       drawWaypoint(ctx, wx, wy, 7);
     }
+
+    if (this.contractTarget) drawContractTarget(ctx, toX(this.contractTarget.x), toY(this.contractTarget.z), 8, true);
 
 
     // Road work: an orange diamond at each closed block

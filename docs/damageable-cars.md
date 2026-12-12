@@ -4,7 +4,7 @@ Ordinary passenger cars and trail buggies start with 100 HP. Police cars have 3Ã
 
 A collision above 2.5 m/s closing speed removes `ceil((speed - 2.5) * 5)` HP, capped at 100. Repeated reports from the same contact do not subtract health every frame. There is no automatic repair. Bars show each car's own maximum HP and use its remaining percentage for color and fill.
 
-A health bar appears for two seconds after damage. The driven car gets a temporary HUD bar; nearby cars get overhead bars. Split-screen uses each player's own viewport. These are HTML elements, with no new models, materials, or shader variants.
+A health bar appears for two seconds after damage and four seconds whenever you enter a surviving car, including a previously boosted car. The driven car's temporary HUD bar shows current/max HP and the 10Ã— boost; nearby cars get overhead bars. Split-screen uses each player's own viewport. These are HTML elements, with no new models, materials, or shader variants.
 
 At zero HP the car disappears and stops colliding. An occupant returns to walking and can enter a surviving car. Travel shortcuts and ordinary Reset Game cannot restore a destroyed car.
 

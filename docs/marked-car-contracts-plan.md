@@ -1,6 +1,6 @@
 # Marked-car contracts implementation plan
 
-Status: planned, not implemented. Builds on the completed [damageable cars](damageable-cars.md) feature.
+Status: implemented. See [marked-car-contracts.md](marked-car-contracts.md) for behavior, controls, and verification. The design below records the scope and implementation decisions, building on [damageable cars](damageable-cars.md).
 
 ## Goal
 

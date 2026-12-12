@@ -55,26 +55,29 @@ export function createCarDamage({ saved = null, write = () => true, now = () => 
     for (const [slot, id] of Object.entries(saved.players || {})) if (validId(id)) players.set(slot, id);
   }
   const recent = new Map(), pending = new Map(), contacts = new Map(), objectIds = new WeakMap();
-  const listeners = new Set();
+  const listeners = new Set(), watchers = new Map();
   let objectSequence = 0;
   const resolve = (obj) => obj?.damageCar || (typeof obj?.parked === 'object' ? obj.parked : obj);
   const idOf = (obj) => typeof obj === 'string' ? obj : resolve(obj)?.carId;
   const dead = (obj) => destroyed.has(idOf(obj));
   const maxHp = (obj) => maximums.get(idOf(obj)) || CAR_MAX_HP;
-  function raiseMaximum(obj, value, show = false) {
+  function raiseMaximum(obj, value) {
     const id = idOf(obj), old = maxHp(obj);
     if (!id || dead(id) || value <= old) return;
     // Scale current HP with its capacity: damage percentage survives the upgrade.
     if (hp.has(id)) hp.set(id, hp.get(id) * value / old);
     maximums.set(id, value);
-    if (show) recent.set(id, { obj: resolve(obj), until: now() + 2 });
     changed();
   }
   function entered(obj) {
     const id = idOf(obj);
-    if (!id || dead(id) || boosted.has(id)) return;
-    boosted.add(id);
-    raiseMaximum(obj, maxHp(obj) * 10, true);
+    if (!id || dead(id)) return;
+    if (!boosted.has(id)) {
+      boosted.add(id);
+      raiseMaximum(obj, maxHp(obj) * 10);
+    }
+    // Re-entry shows the saved health again, without healing or stacking bonuses.
+    recent.set(id, { obj: resolve(obj), until: now() + 4 });
   }
   function changed(immediate = false) {
     dirty = true;
@@ -98,6 +101,7 @@ export function createCarDamage({ saved = null, write = () => true, now = () => 
     obj.destroyed = !!obj.carId && dead(obj);
     if (recent.has(obj.carId)) recent.get(obj.carId).obj = obj;
     if (obj.destroyed) queue(obj);
+    for (const fn of watchers.get(obj.carId) || []) fn(obj, null);
     return obj.carId;
   }
   function queue(obj) {
@@ -181,6 +185,14 @@ export function createCarDamage({ saved = null, write = () => true, now = () => 
       changed();
     },
     subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn); },
+    // Only explicitly watched IDs are retained, never a registry of the city.
+    watchCar(id, fn) {
+      if (!watchers.has(id)) watchers.set(id, new Set());
+      const set = watchers.get(id); set.add(fn);
+      return () => { set.delete(fn); if (!set.size) watchers.delete(id); };
+    },
+    isWatched: (obj) => watchers.has(idOf(obj)),
+    unbind(obj) { for (const fn of watchers.get(idOf(obj)) || []) fn(null, obj); },
     tick() {
       const t = now();
       for (const [id, r] of recent) if (r.until <= t || r.obj.carId !== id || dead(id)) recent.delete(id);

@@ -1836,3 +1836,29 @@ body.hud-minimized .hud-bottom-left:has(#wanted-stars.show) > :not(#wanted-stars
 .car-health > div { height: 5px; margin-top: 3px; overflow: hidden; border-radius: 2px; background: #ffffff30; }
 .car-health i { display: block; height: 100%; transform-origin: left; background: #70e0a1; }
 .car-health-own { width: 140px; }
+
+/* Contracts use HTML markers and the existing map canvas, with no scene assets. */
+.car-contract-overlay { position: fixed; inset: 0; z-index: 24; pointer-events: none; }
+.car-contract-card { position: absolute; box-sizing: border-box; padding: 12px; border: 1px solid #ff796855; border-radius: 12px; background: #101822ee; color: #fff; font: 500 12px/1.45 system-ui, sans-serif; }
+.contract-heading { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.contract-heading strong { font-size: 13px; }
+.contract-timer { color: #ffae8e; font-size: 20px; font-weight: 750; font-variant-numeric: tabular-nums; }
+.contract-timer.urgent { color: #ff6b6b; }
+.contract-detail { margin-top: 5px; }
+.contract-stats { margin-top: 6px; color: #aebdcc; font-size: 11px; }
+.contract-action { margin-top: 9px; min-height: 34px; width: 100%; border: 1px solid #ff796877; border-radius: 7px; background: #ff79681c; color: #ffe4d9; font: inherit; font-weight: 650; cursor: pointer; pointer-events: auto; }
+.contract-action:hover { background: #ff796836; }
+.contract-action:focus-visible { outline: 2px solid #fff; outline-offset: 3px; }
+.contract-action:disabled { opacity: .5; cursor: default; }
+body.touch-enabled .contract-action { min-height: 44px; }
+.car-contract-marker { position: absolute; display: flex; align-items: center; gap: 5px; transform: translate(-50%, -50%); padding: 5px 8px; border: 1px solid #ff7968; border-radius: 6px; background: #101822ed; color: #ffbc9e; font: 700 11px/1.3 system-ui, sans-serif; white-space: nowrap; }
+.contract-arrow { display: inline-block; color: #ff7968; }
+.car-contract-marker:not(.offscreen) { flex-direction: column-reverse; gap: 1px; }
+.car-contract-card[hidden], .car-contract-marker[hidden], .contract-map-open .car-contract-card, body.hud-minimized .car-contract-overlay { display: none; }
+.contract-sr { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+@media (max-width: 620px), (max-height: 600px) {
+  .car-contract-card { padding: 8px 10px; }
+  .contract-timer { font-size: 17px; }
+  .contract-action { min-height: 30px; margin-top: 6px; }
+  .contract-stats { margin-top: 3px; }
+}

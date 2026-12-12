@@ -120,6 +120,8 @@ import { buildFarCity } from './far-city.js';
 import { createFarArterials } from './far-traffic.js';
 import { carDamage } from './car-state.js';
 import { createCarHealthUI } from './car-health-ui.js';
+import { createCarContractSession } from './car-contracts.js';
+import { createCarContractUI } from './car-contract-ui.js';
 
 // the code and its data in (index.html says so on the loading screen when they don't come)
 window.cityCodeLoaded = true;
@@ -1230,6 +1232,7 @@ async function initApp() {
         saveLiftedCar(cm.entities.car, cm);
       }
       carDamage.flushSave();
+      carContracts.flushSave();
       // one sitting down is kept where they stood to sit
       const entities = Object.fromEntries(Object.entries(controllerManager.entities).map(([mode, entity]) => [mode, entity.sitting || entity.swing ? {
         ...(entity.sitting || entity.swing).from, heading: entity.heading
@@ -1248,6 +1251,8 @@ async function initApp() {
   controllerManager.restoreCarHealth();
   carDamage.flushDestroyed();
   const carHealthUI = createCarHealthUI(carDamage);
+  const carContracts = createCarContractSession({ damage: carDamage, parked: parkedCars,
+    saved: load('contractProgress'), write: (progress) => save('contractProgress', progress) });
   const keptCamera = live.keep('camera', () => CameraSystem.makeCamera());
   // a camera that once followed a broken position keeps it: start it again rather than draw nothing
   if (![keptCamera.position.x, keptCamera.position.y, keptCamera.position.z, keptCamera.quaternion.w].every(Number.isFinite)) {
@@ -1436,6 +1441,7 @@ async function initApp() {
   });
   // pagehide also covers navigation away on mobile; preserve the context across back-forward cache restores.
   window.addEventListener('pagehide', (event) => {
+    carContracts.cancel('closed');
     savePlayerState();
     if (!event.persisted) audioSystem.dispose();
   });
@@ -1917,6 +1923,7 @@ async function initApp() {
   // Reset game: every way of getting around back at its own start, the player in their own car on Main St, the time
   // back to now and what earlier plays left behind (parked cars swapped) forgotten
   function resetGame() {
+    carContracts.cancel('reset');
     const cm = controllerManager;
     const p = cm.entities.person;
     // a round of golf or a line in the water ended now, not left to end on its own a frame later (and its saved round
@@ -2010,6 +2017,7 @@ async function initApp() {
   function goToStart(mode) {
     const s = SCENIC_STARTS[mode];
     if (!s) return;
+    carContracts.cancel('teleport');
     endChampionFlyover();
     // (the kayak's own start is in the cascades, where the motorboat can't go: it's left floating where it was)
     if (mode === 'kayak' && controllerManager.entities.kayak.boat === 'motorboat') { stowBoat(); controllerManager.dressBoat('kayak'); }
@@ -2932,6 +2940,7 @@ async function initApp() {
   // the landmark last teleported to, and where the player landed for it (the teleport buttons, below)
   let arrival = null;
   function teleportTo(x, z, heading = Math.PI, lookUp) {
+    carContracts.cancel('teleport');
     arrival = null;
     endChampionFlyover();
     const destination = controllerManager.teleportActiveTo(x, z, heading);
@@ -2970,6 +2979,7 @@ async function initApp() {
   // the road work on the maps: the middle of each closed block
   // bike racks and bus stops, as small dots once zoomed in (city-map.js drawSpots)
   mapSystem.workSites = (roadWork?.closures || []).map((e) => ({ x: e.sx + e.dx * e.len / 2, z: e.sz + e.dz * e.len / 2 }));
+  const carContractUI = createCarContractUI(carContracts, { primary: controllerManager, notice: showNotice });
 
   // a fishing spot gone to from the map (its sign, or found by name): on foot, on the spot, facing its water
   function toFishingSpot(x, z) {
@@ -3505,6 +3515,7 @@ async function initApp() {
     controllerManager.policeHeli = ph;
   }
   const frame = (f) => {
+    carContracts.tick();
     // Keep the player's last valid state after graphics loss; simulation and GPU uploads cannot recover this context.
     if (renderer._isDeviceLost) return;
     profAt = performance.now();
@@ -3735,6 +3746,8 @@ async function initApp() {
     split.view?.grade.update();
     // (the radar every other frame on the Xbox, where each redraw of it costs a few tenths of a millisecond)
     radarTick = !radarTick;
+    carContracts.tick(); // Follow transfers and moved targets after this frame's physics/streaming.
+    mapSystem.contractTarget = carContracts.view().status === 'active' ? carContracts.view().position : null;
     mapSystem.setPursuer?.(trafficSystem.pursuer?.());
     // (the police helicopter's roofs, this run's: after a change to the code, the helicopter's or this file's, it's
     // given them again, not left asking the controllers from before)
@@ -3853,10 +3866,13 @@ async function initApp() {
     } else renderPipeline.render();
     gpuTime.end();
     mark('render');
-    carHealthUI.update(split.drawn ? [
+    const carViews = split.drawn ? [
       { index: 0, camera: cameraSystem.camera, cm: controllerManager },
       { index: 1, camera: split.second.camera, cm: split.second.cm }
-    ] : [{ index: 0, camera: cameraSystem.camera, cm: controllerManager }], renderer.domElement.getBoundingClientRect());
+    ] : [{ index: 0, camera: cameraSystem.camera, cm: controllerManager }];
+    const carViewRect = renderer.domElement.getBoundingClientRect();
+    carHealthUI.update(carViews, carViewRect);
+    carContractUI.update(carViews, carViewRect, mapSystem.isFullMapOpen);
     prof.n++;
     prof.draws += renderer.info.render.drawCalls;
     prof.tris += renderer.info.render.triangles;
@@ -4075,7 +4091,7 @@ async function initApp() {
     // What this run made that no part keeps goes with it: the map and the camera system are made afresh by the next.
     // (the sound too: the next run makes its own, and this one's left playing would layer under it, frozen, a voice
     // more each run, until the browser runs out and the sound cuts out)
-    dispose() { savePlayerState(); carHealthUI.dispose(); stopFilling?.(); audioSystem.dispose(); golf.dispose(); fishing.dispose(); groundShade.group.removeFromParent(); groundShade.dispose(); split.second?.dispose(); split.view?.dispose(); document.body.classList.remove('split');
+    dispose() { savePlayerState(); carContractUI.dispose(); carContracts.dispose(); mapSystem.contractTarget = null; carHealthUI.dispose(); stopFilling?.(); audioSystem.dispose(); golf.dispose(); fishing.dispose(); groundShade.group.removeFromParent(); groundShade.dispose(); split.second?.dispose(); split.view?.dispose(); document.body.classList.remove('split');
       cameraSystem.release(); mapSystem.release(); renderPipeline.dispose(); colorGrade.dispose(); ssrPass?.dispose(); aoPass?.dispose(); scenePass.dispose(); } });
   container.appendChild(renderer.domElement);
 }
